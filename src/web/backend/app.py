@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from time import perf_counter
@@ -32,7 +31,6 @@ from src.ml.tail_model_registry import evaluate_promotion_gate
 from src.ml.tail_rule_baseline import evaluate_tail_rule_baseline
 from src.trading.scheduler import TradingScheduler
 from src.web.backend.backtests import TailBacktestRequest, run_tail_backtest
-from src.web.backend.data_ops_scheduler import DataOpsScheduler, DataOpsSchedulerConfig
 from src.web.backend.mootdx_monitor import MootdxMonitorService
 from src.web.backend.mootdx_quality import MootdxQualityService
 from src.web.backend.research_adjustment_refresh_audits import ResearchAdjustmentRefreshAuditService
@@ -69,8 +67,6 @@ from src.web.backend.fund_tail import (
     upsert_fund_watchlist_item,
 )
 from src.web.backend.jobs import JobRecord, JobStore
-from src.web.backend.minute5_monitor import Minute5MonitorConfig, Minute5UpdateMonitor
-from src.web.backend.quote_snapshot_monitor import QuoteSnapshotMonitor, QuoteSnapshotMonitorConfig
 from src.web.backend.stock_trend import analyze_stock_trend
 from src.web.backend.stock_readiness import build_readiness_summary, parse_dimensions, query_readiness
 from src.web.backend.tail_live import TailLiveSelectionRequest, run_tail_live_selection
@@ -88,6 +84,35 @@ _STOCK_UNIVERSE_RULE_KEYS = (
     "min_listing_age_days",
     "include_beijing",
 )
+
+
+def _deprecated_data_ops_endpoint(migration_target: str) -> HTTPException:
+    return HTTPException(
+        status_code=410,
+        detail={
+            "deprecated": True,
+            "migration_target": migration_target,
+            "removal_condition": "前端及已文档化调用方完成 data-ops task API 迁移后移除",
+        },
+    )
+
+
+def _validated_manual_override(task_key: str, manual_override: dict[str, Any]) -> dict[str, Any]:
+    if not manual_override:
+        return {}
+    if task_key == "minute5_intraday_sync":
+        return SyncMinute5Request.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
+    if task_key == "quote_snapshot_capture":
+        return QuoteSnapshotManualOverrideRequest.model_validate(manual_override).model_dump(exclude_none=True)
+    if task_key == "post_close_maintenance":
+        raise HTTPException(status_code=422, detail="post_close_maintenance does not accept manual overrides")
+    raise HTTPException(status_code=422, detail=f"{task_key} does not accept manual overrides")
+
+
+def _request_data_ops_manual_run(repository: Any, task_key: str, manual_override: dict[str, Any]) -> None:
+    if task_key not in {config.task_key for config in repository.list_task_configs()}:
+        raise HTTPException(status_code=404, detail="Data ops task not found")
+    repository.request_manual_run(task_key, manual_override=manual_override or None)
 
 
 def _parse_optional_iso_date(value: str | None, *, parameter: str) -> date | None:
@@ -155,6 +180,18 @@ class DataOpsTaskConfigRequest(BaseModel):
     schedule_config: dict[str, Any] = Field(default_factory=dict)
     max_runtime_seconds: int = Field(default=1800, ge=1)
     stale_after_seconds: int = Field(default=300, ge=1)
+
+
+class DataOpsManualRunRequest(BaseModel):
+    manual_override: dict[str, Any] = Field(default_factory=dict)
+
+
+class QuoteSnapshotManualOverrideRequest(BaseModel):
+    limit: int | None = Field(default=None, ge=0)
+    include_st: bool | None = None
+    chunk_size: int | None = Field(default=None, ge=50, le=1000)
+    timeout_seconds: int | None = Field(default=None, ge=3, le=60)
+    quote_endpoint: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class MootdxDailyGapRepairItem(BaseModel):
@@ -308,39 +345,7 @@ def create_app(
     stock_readiness_repair_runner=run_readiness_repair,
 ) -> FastAPI:
     """Create a configured FastAPI app."""
-    @asynccontextmanager
-    async def lifespan(application: FastAPI):
-        if application.state.auto_start_minute5_monitor:
-            application.state.minute5_monitor.start(
-                Minute5MonitorConfig(
-                    trade_date=None,
-                    interval_seconds=application.state.minute5_auto_interval_seconds,
-                    limit=0,
-                    include_st=False,
-                ),
-                mode="auto",
-            )
-        if application.state.auto_start_quote_snapshot_monitor:
-            application.state.quote_snapshot_monitor.start(
-                QuoteSnapshotMonitorConfig(
-                    interval_seconds=application.state.quote_snapshot_interval_seconds,
-                    limit=0,
-                    include_st=False,
-                    chunk_size=850,
-                    timeout_seconds=8,
-                ),
-                mode="auto",
-            )
-        if application.state.auto_start_data_ops_scheduler:
-            application.state.data_ops_scheduler.start()
-        try:
-            yield
-        finally:
-            application.state.data_ops_scheduler.stop()
-            application.state.quote_snapshot_monitor.stop()
-            application.state.minute5_monitor.stop()
-
-    app = FastAPI(title="A-Share Quant Dashboard API", lifespan=lifespan)
+    app = FastAPI(title="A-Share Quant Dashboard API")
     store = JobStore(db_path)
     store.mark_running_jobs_interrupted("服务重启，任务进程已中断")
     datasets = DatasetService(dataset_root)
@@ -397,19 +402,6 @@ def create_app(
     app.state.stock_readiness_client = stock_readiness_client
     app.state.stock_readiness_snapshot_runner = stock_readiness_snapshot_runner
     app.state.stock_readiness_repair_runner = stock_readiness_repair_runner
-    app.state.minute5_monitor = Minute5UpdateMonitor(
-        runner=app.state.minute5_sync_runner,
-        session_checker=minute5_monitor_session_checker,
-    )
-    app.state.auto_start_minute5_monitor = auto_start_minute5_monitor
-    app.state.minute5_auto_interval_seconds = minute5_auto_interval_seconds
-    app.state.quote_snapshot_monitor = QuoteSnapshotMonitor(
-        runner=app.state.quote_snapshot_sync_runner,
-        session_checker=quote_snapshot_session_checker,
-    )
-    app.state.auto_start_quote_snapshot_monitor = auto_start_quote_snapshot_monitor
-    app.state.quote_snapshot_interval_seconds = quote_snapshot_interval_seconds
-    app.state.auto_start_data_ops_scheduler = auto_start_data_ops_scheduler
     app.state.data_ops_repository = data_ops_repository or ClickHouseDataOpsRepository()
     app.state.mootdx_daily_gap_repair_runner = mootdx_daily_gap_repair_runner
     app.state.mootdx_daily_gap_verify_runner = mootdx_daily_gap_verify_runner
@@ -418,29 +410,6 @@ def create_app(
     app.state.research_adjustment_refresh_audit_service = research_adjustment_refresh_audit_service or ResearchAdjustmentRefreshAuditService()
     app.state.data_quality_calendar = data_quality_calendar_service or DataQualityCalendarService()
     app.state.minute5_quality = minute5_quality_service or Minute5QualityService()
-
-    def _auto_data_maintenance() -> dict[str, Any]:
-        payload = DailyMaintenanceRequest(run_strategy_review=False)
-        job = store.create_job("daily_maintenance", {"auto": True, **payload.model_dump(mode="json")})
-        _run_daily_maintenance_job(
-            store,
-            app.state.minute5_sync_runner,
-            app.state.data_status_runner,
-            app.state.tail_live_runner,
-            app.state.tail_signal_repository,
-            job.id,
-            payload,
-            daily_repair_runner=app.state.daily_repair_runner,
-            index_daily_sync_runner=app.state.index_daily_sync_runner,
-            quality_snapshot_writer=app.state.quality_snapshot_writer,
-        )
-        completed = store.get_job(job.id)
-        return completed.to_dict() if completed is not None else {"job_id": job.id, "status": "missing"}
-
-    app.state.data_ops_scheduler = DataOpsScheduler(
-        maintenance_runner=data_ops_maintenance_runner or _auto_data_maintenance,
-        config=DataOpsSchedulerConfig(interval_seconds=data_ops_interval_seconds),
-    )
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
@@ -707,9 +676,9 @@ def create_app(
         task_statuses = _safe_data_ops_task_statuses(app.state.data_ops_repository)
         report = build_data_reliability_report(
             status=status,
-            minute5_monitor=app.state.minute5_monitor.status(),
-            quote_monitor=app.state.quote_snapshot_monitor.status(),
-            scheduler=app.state.data_ops_scheduler.status(),
+            minute5_monitor={},
+            quote_monitor={},
+            scheduler={},
             repair_plan=repair_plan,
             data_ops_tasks=task_statuses,
         )
@@ -773,74 +742,42 @@ def create_app(
         return app.state.watchlist_config_runner()
 
     @app.post("/api/data/sync-minute5")
-    def create_minute5_sync(
-        payload: SyncMinute5Request,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, Any]:
-        job = store.create_job("minute5_sync", payload.model_dump(mode="json"))
-
-        if app.state.run_jobs_inline:
-            _run_minute5_sync_job(
-                store,
-                app.state.minute5_sync_runner,
-                app.state.data_status_runner,
-                job.id,
-                payload,
-            )
-        else:
-            background_tasks.add_task(
-                _run_minute5_sync_job,
-                store,
-                app.state.minute5_sync_runner,
-                app.state.data_status_runner,
-                job.id,
-                payload,
-            )
-
-        return {"job_id": job.id}
+    def create_minute5_sync(payload: SyncMinute5Request) -> dict[str, Any]:
+        _request_data_ops_manual_run(
+            app.state.data_ops_repository,
+            "minute5_intraday_sync",
+            _validated_manual_override("minute5_intraday_sync", payload.model_dump(mode="json", exclude_none=True)),
+        )
+        return {
+            "task_key": "minute5_intraday_sync",
+            "manual_trigger": True,
+            "deprecated": True,
+            "migration_target": "/api/data/ops-tasks/minute5_intraday_sync/run-once",
+        }
 
     @app.get("/api/data/minute5-monitor")
     def get_minute5_monitor_status() -> dict[str, Any]:
-        return app.state.minute5_monitor.status()
+        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/minute5_intraday_sync/config")
 
     @app.post("/api/data/minute5-monitor/start")
     def start_minute5_monitor(payload: Minute5MonitorRequest) -> dict[str, Any]:
-        config = Minute5MonitorConfig(
-            trade_date=payload.trade_date,
-            interval_seconds=payload.interval_seconds,
-            limit=payload.limit,
-            include_st=payload.include_st,
-        )
-        return app.state.minute5_monitor.start(
-            config,
-            run_first_cycle_inline=app.state.run_jobs_inline,
-        )
+        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/minute5_intraday_sync/config")
 
     @app.post("/api/data/minute5-monitor/stop")
     def stop_minute5_monitor() -> dict[str, Any]:
-        return app.state.minute5_monitor.stop()
+        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/minute5_intraday_sync/config")
 
     @app.get("/api/data/quote-snapshot-monitor")
     def get_quote_snapshot_monitor_status() -> dict[str, Any]:
-        return app.state.quote_snapshot_monitor.status()
+        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/quote_snapshot_capture/config")
 
     @app.post("/api/data/quote-snapshot-monitor/start")
     def start_quote_snapshot_monitor(payload: QuoteSnapshotMonitorRequest) -> dict[str, Any]:
-        config = QuoteSnapshotMonitorConfig(
-            interval_seconds=payload.interval_seconds,
-            limit=payload.limit,
-            include_st=payload.include_st,
-            chunk_size=payload.chunk_size,
-            timeout_seconds=payload.timeout_seconds,
-        )
-        return app.state.quote_snapshot_monitor.start(
-            config,
-            run_first_cycle_inline=app.state.run_jobs_inline,
-        )
+        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/quote_snapshot_capture/config")
 
     @app.post("/api/data/quote-snapshot-monitor/stop")
     def stop_quote_snapshot_monitor() -> dict[str, Any]:
-        return app.state.quote_snapshot_monitor.stop()
+        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/quote_snapshot_capture/config")
 
     @app.get("/api/data/ops-tasks")
     def get_data_ops_tasks() -> dict[str, Any]:
@@ -878,11 +815,12 @@ def create_app(
         return {"item": _data_ops_status_item(statuses[task_key])}
 
     @app.post("/api/data/ops-tasks/{task_key}/run-once")
-    def run_data_ops_task_once(task_key: str) -> dict[str, Any]:
-        repository = app.state.data_ops_repository
-        if task_key not in {config.task_key for config in repository.list_task_configs()}:
-            raise HTTPException(status_code=404, detail="Data ops task not found")
-        repository.request_manual_run(task_key)
+    def run_data_ops_task_once(task_key: str, payload: DataOpsManualRunRequest | None = None) -> dict[str, Any]:
+        _request_data_ops_manual_run(
+            app.state.data_ops_repository,
+            task_key,
+            _validated_manual_override(task_key, (payload or DataOpsManualRunRequest()).manual_override),
+        )
         return {"task_key": task_key, "manual_trigger": True}
 
     @app.get("/api/data/mootdx/monitor")
@@ -1025,56 +963,23 @@ def create_app(
 
     @app.get("/api/data/ops-scheduler")
     def get_data_ops_scheduler_status() -> dict[str, Any]:
-        return {**app.state.data_ops_scheduler.status(), "deprecated": True}
+        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/post_close_maintenance/config")
 
     @app.post("/api/data/ops-scheduler/start")
     def start_data_ops_scheduler() -> dict[str, Any]:
-        return app.state.data_ops_scheduler.start()
+        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/post_close_maintenance/config")
 
     @app.post("/api/data/ops-scheduler/stop")
     def stop_data_ops_scheduler() -> dict[str, Any]:
-        return app.state.data_ops_scheduler.stop()
+        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/post_close_maintenance/config")
 
     @app.post("/api/data/ops-scheduler/run-once")
     def run_data_ops_scheduler_once() -> dict[str, Any]:
-        return app.state.data_ops_scheduler.run_once(force=True)
+        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/post_close_maintenance/run-once")
 
     @app.post("/api/data/daily-maintenance")
-    def create_daily_maintenance(
-        payload: DailyMaintenanceRequest,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, Any]:
-        job = store.create_job("daily_maintenance", payload.model_dump(mode="json"))
-
-        if app.state.run_jobs_inline:
-            _run_daily_maintenance_job(
-                store,
-                app.state.minute5_sync_runner,
-                app.state.data_status_runner,
-                app.state.tail_live_runner,
-                app.state.tail_signal_repository,
-                job.id,
-                payload,
-                daily_repair_runner=app.state.daily_repair_runner,
-                index_daily_sync_runner=app.state.index_daily_sync_runner,
-                quality_snapshot_writer=app.state.quality_snapshot_writer,
-            )
-        else:
-            background_tasks.add_task(
-                _run_daily_maintenance_job,
-                store,
-                app.state.minute5_sync_runner,
-                app.state.data_status_runner,
-                app.state.tail_live_runner,
-                app.state.tail_signal_repository,
-                job.id,
-                payload,
-                daily_repair_runner=app.state.daily_repair_runner,
-                index_daily_sync_runner=app.state.index_daily_sync_runner,
-                quality_snapshot_writer=app.state.quality_snapshot_writer,
-            )
-
-        return {"job_id": job.id}
+    def create_daily_maintenance(payload: DailyMaintenanceRequest) -> dict[str, Any]:
+        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/post_close_maintenance/run-once")
 
     @app.get("/api/fund-tail/universe")
     def get_fund_tail_universe() -> dict[str, Any]:

@@ -9,6 +9,7 @@ from src.data_ops.models import (
     DataOpsTaskConfig,
     DataOpsTaskStatus,
     default_task_configs,
+    manual_override_for_task,
     parse_schedule_config,
     serialize_schedule_config,
 )
@@ -78,3 +79,12 @@ def test_task_config_round_trips_schedule_config() -> None:
     )
 
     assert config.schedule_config_json == '{"interval_seconds":10}'
+
+
+def test_manual_override_is_task_scoped_and_does_not_replace_schedule() -> None:
+    schedule_config = {"interval_seconds": 60, "manual_override": {"trade_date": "2026-07-22", "include_st": False}}
+
+    override = manual_override_for_task("minute5_intraday_sync", schedule_config)
+
+    assert override == {"trade_date": "2026-07-22", "include_st": False}
+    assert schedule_config["interval_seconds"] == 60

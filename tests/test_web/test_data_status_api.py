@@ -91,7 +91,30 @@ def test_data_status_api_reports_runner_error(tmp_path) -> None:
     assert response.status_code == 500
 
 
-def test_minute5_sync_api_runs_inline_job_and_returns_refreshed_status(tmp_path) -> None:
+def test_minute5_sync_compatibility_route_does_not_run_a_web_job(tmp_path) -> None:
+    from src.data_ops.models import DataOpsTaskConfig
+
+    class Repository:
+        def __init__(self) -> None:
+            self.config = DataOpsTaskConfig("minute5_intraday_sync", True, "market_interval", {"interval_seconds": 60})
+            self.calls = []
+
+        def list_task_configs(self):
+            return [self.config]
+
+        def request_manual_run(self, task_key, *, manual_override=None, now=None):
+            self.calls.append((task_key, manual_override))
+
+    repository = Repository()
+    client = TestClient(create_app(db_path=tmp_path / "jobs.json", data_ops_repository=repository))
+    response = client.post("/api/data/sync-minute5", json={"trade_date": "2026-06-12", "limit": 0})
+
+    assert response.status_code == 200
+    assert response.json()["manual_trigger"] is True
+    assert repository.calls == [("minute5_intraday_sync", {"trade_date": "2026-06-12", "limit": 0, "include_st": False})]
+    assert client.get("/api/jobs").json()["items"] == []
+    return
+
     def fake_sync(trade_date, limit, symbols=None, source=None, include_st=False, progress=None):
         if progress:
             progress(65, "fetching", "更新 5m 分钟线")
@@ -341,7 +364,14 @@ def test_data_health_repair_api_runs_quote_rollup_optimizer(tmp_path) -> None:
     ]
 
 
-def test_daily_maintenance_runs_sync_retry_and_strategy_review(tmp_path) -> None:
+def test_daily_maintenance_compatibility_route_is_deprecated(tmp_path) -> None:
+    client = TestClient(create_app(db_path=tmp_path / "jobs.json"))
+    response = client.post("/api/data/daily-maintenance", json={})
+
+    assert response.status_code == 410
+    assert response.json()["detail"]["migration_target"] == "/api/data/ops-tasks/post_close_maintenance/run-once"
+    return
+
     status_calls = [
         {
             "database": {"exists": True, "type": "clickhouse", "size_bytes": 0},
@@ -485,7 +515,14 @@ def test_daily_maintenance_runs_sync_retry_and_strategy_review(tmp_path) -> None
     }
 
 
-def test_daily_maintenance_prefers_latest_minute5_date_when_daily_is_stale(tmp_path) -> None:
+def test_daily_maintenance_compatibility_route_rejects_legacy_parameters(tmp_path) -> None:
+    client = TestClient(create_app(db_path=tmp_path / "jobs.json"))
+    response = client.post("/api/data/daily-maintenance", json={"trade_date": "2026-06-22", "run_strategy_review": False})
+
+    assert response.status_code == 410
+    assert response.json()["detail"]["deprecated"] is True
+    return
+
     status = {
         "database": {"exists": True, "type": "clickhouse", "size_bytes": 0},
         "stock_summary": {"stock_count": 2, "non_st_stock_count": 2, "st_stock_count": 0},
@@ -575,33 +612,13 @@ def test_resolve_trade_date_uses_previous_trading_day_on_non_trading_day() -> No
     assert _resolve_trade_date(status, now=datetime(2026, 6, 20, 16, 0)) == datetime(2026, 6, 18).date()
 
 
-def test_data_ops_scheduler_endpoint_can_run_maintenance_once(tmp_path) -> None:
-    maintenance_calls = []
-
-    def fake_auto_maintenance():
-        maintenance_calls.append("run")
-        return {"job_id": "auto-1", "status": "success"}
-
-    app = create_app(
-        db_path=tmp_path / "jobs.json",
-        run_jobs_inline=True,
-        auto_start_minute5_monitor=False,
-        auto_start_quote_snapshot_monitor=False,
-        auto_start_data_ops_scheduler=False,
-        data_ops_maintenance_runner=fake_auto_maintenance,
-    )
-    client = TestClient(app)
-
-    initial = client.get("/api/data/ops-scheduler").json()
-    assert initial["running"] is False
-    assert initial["tasks"]["post_close_maintenance"]["enabled"] is True
+def test_deprecated_scheduler_endpoint_cannot_run_maintenance_in_web_process(tmp_path) -> None:
+    client = TestClient(create_app(db_path=tmp_path / "jobs.json"))
 
     response = client.post("/api/data/ops-scheduler/run-once")
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["last_result"] == {"job_id": "auto-1", "status": "success"}
-    assert maintenance_calls == ["run"]
+    assert response.status_code == 410
+    assert response.json()["detail"]["migration_target"] == "/api/data/ops-tasks/post_close_maintenance/run-once"
 
 
 def test_clickhouse_dataset_build_api_runs_inline_job_and_lists_dataset(tmp_path) -> None:

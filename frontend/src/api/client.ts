@@ -1580,9 +1580,10 @@ export const api = {
       body: JSON.stringify(payload)
     })
   },
-  runDataOpsTaskOnce(taskKey: string) {
+  runDataOpsTaskOnce(taskKey: string, manualOverride: Record<string, unknown> = {}) {
     return request<{ task_key: string; manual_trigger: boolean }>(`/api/data/ops-tasks/${encodeURIComponent(taskKey)}/run-once`, {
-      method: 'POST'
+      method: 'POST',
+      body: JSON.stringify({ manual_override: manualOverride })
     })
   },
   getDataHealthRepairPlan() {

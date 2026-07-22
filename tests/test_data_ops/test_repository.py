@@ -397,6 +397,35 @@ def test_repository_manual_trigger_is_consumed() -> None:
     assert repo.list_task_configs()[0].manual_trigger is False
 
 
+def test_repository_consuming_manual_trigger_clears_manual_override() -> None:
+    client = FakeClickHouseClient()
+    repo = ClickHouseDataOpsRepository(client=client)
+    repo.upsert_task_config(
+        DataOpsTaskConfig(
+            task_key="minute5_intraday_sync",
+            enabled=True,
+            schedule_kind="market_interval",
+            schedule_config={"interval_seconds": 60},
+        ),
+        now=datetime(2026, 7, 22, 9, 0),
+    )
+
+    repo.request_manual_run(
+        "minute5_intraday_sync",
+        manual_override={"trade_date": "2026-07-22", "include_st": False},
+        now=datetime(2026, 7, 22, 9, 1),
+    )
+    assert repo.list_task_configs()[0].schedule_config["manual_override"] == {
+        "trade_date": "2026-07-22", "include_st": False,
+    }
+
+    repo.consume_manual_trigger("minute5_intraday_sync", now=datetime(2026, 7, 22, 9, 2))
+
+    config = repo.list_task_configs()[0]
+    assert config.manual_trigger is False
+    assert config.schedule_config == {"interval_seconds": 60}
+
+
 def test_repository_projects_pending_manual_trigger_as_queued_unless_runner_is_active() -> None:
     client = FakeClickHouseClient()
     repo = ClickHouseDataOpsRepository(client=client)

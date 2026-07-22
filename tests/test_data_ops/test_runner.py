@@ -177,6 +177,39 @@ def test_runner_consumes_manual_trigger_after_execution() -> None:
     assert repo.consumed == ["quality_snapshot"]
 
 
+def test_runner_merges_manual_override_only_for_triggered_run() -> None:
+    received: list[dict] = []
+    repo = FakeRepository(
+        DataOpsTaskConfig(
+            task_key="minute5_intraday_sync",
+            enabled=True,
+            schedule_kind="market_interval",
+            schedule_config={
+                "interval_seconds": 60,
+                "include_st": True,
+                "manual_override": {"trade_date": "2026-07-22", "include_st": False},
+            },
+            manual_trigger=True,
+        )
+    )
+    runner = DataOpsRunner(
+        repository=repo,
+        handlers={"minute5_intraday_sync": lambda params: received.append(params) or {"rows": 1}},
+        config=DataOpsRunnerConfig(runner_id="runner-a", once=True),
+        clock=lambda: datetime(2026, 7, 22, 10, 0),
+        is_trading_day=lambda _value: True,
+    )
+
+    runner.run_once()
+
+    assert len(received) == 1
+    assert received[0]["interval_seconds"] == 60
+    assert received[0]["include_st"] is False
+    assert received[0]["trade_date"] == "2026-07-22"
+    assert callable(received[0]["progress"])
+    assert received[0]["manual_trigger"] is True
+
+
 def test_runner_progress_callback_writes_heartbeat_updates() -> None:
     repo = FakeRepository(
         DataOpsTaskConfig(

@@ -18,7 +18,7 @@ class FakeDataOpsRepository:
                 schedule_config={"interval_seconds": 300},
             )
         }
-        self.manual_runs: list[str] = []
+        self.manual_runs: list[tuple[str, dict | None]] = []
 
     def ensure_tables(self):
         return None
@@ -59,10 +59,10 @@ class FakeDataOpsRepository:
     def upsert_task_config(self, config, now=None):
         self.configs[config.task_key] = config
 
-    def request_manual_run(self, task_key, now=None):
+    def request_manual_run(self, task_key, *, manual_override=None, now=None):
         if task_key not in self.configs:
             raise KeyError(task_key)
-        self.manual_runs.append(task_key)
+        self.manual_runs.append((task_key, manual_override))
 
 
 def _app(repo: FakeDataOpsRepository):
@@ -142,7 +142,52 @@ def test_data_ops_tasks_api_run_once_sets_manual_trigger_only() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"task_key": "quality_snapshot", "manual_trigger": True}
-    assert repo.manual_runs == ["quality_snapshot"]
+    assert repo.manual_runs == [("quality_snapshot", None)]
+
+
+def test_data_ops_run_once_persists_validated_minute5_override_only() -> None:
+    repo = FakeDataOpsRepository()
+    repo.configs["minute5_intraday_sync"] = DataOpsTaskConfig(
+        task_key="minute5_intraday_sync", enabled=True, schedule_kind="market_interval", schedule_config={"interval_seconds": 60},
+    )
+    client = TestClient(_app(repo))
+
+    response = client.post("/api/data/ops-tasks/minute5_intraday_sync/run-once", json={
+        "manual_override": {"trade_date": "2026-07-22", "limit": 0, "include_st": False},
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {"task_key": "minute5_intraday_sync", "manual_trigger": True}
+    assert repo.manual_runs == [("minute5_intraday_sync", {"trade_date": "2026-07-22", "limit": 0, "include_st": False})]
+
+
+def test_data_ops_run_once_rejects_uncontracted_override() -> None:
+    repo = FakeDataOpsRepository()
+    repo.configs["post_close_maintenance"] = DataOpsTaskConfig(
+        task_key="post_close_maintenance", enabled=True, schedule_kind="daily_time", schedule_config={"time": "15:10"},
+    )
+    client = TestClient(_app(repo))
+
+    response = client.post("/api/data/ops-tasks/post_close_maintenance/run-once", json={"manual_override": {"trade_date": "2026-07-22"}})
+
+    assert response.status_code == 422
+    assert repo.manual_runs == []
+
+
+def test_legacy_minute5_route_queues_runner_task_without_web_job(tmp_path) -> None:
+    repo = FakeDataOpsRepository()
+    repo.configs["minute5_intraday_sync"] = DataOpsTaskConfig(
+        task_key="minute5_intraday_sync", enabled=True, schedule_kind="market_interval", schedule_config={"interval_seconds": 60},
+    )
+    app = create_app(db_path=tmp_path / "jobs.json", data_ops_repository=repo)
+
+    response = TestClient(app).post("/api/data/sync-minute5", json={"trade_date": "2026-07-22", "limit": 0, "include_st": False})
+
+    assert response.status_code == 200
+    assert response.json()["deprecated"] is True
+    assert response.json()["migration_target"] == "/api/data/ops-tasks/minute5_intraday_sync/run-once"
+    assert repo.manual_runs == [("minute5_intraday_sync", {"trade_date": "2026-07-22", "limit": 0, "include_st": False})]
+    assert TestClient(app).get("/api/jobs").json()["items"] == []
 
 
 def test_data_ops_tasks_api_unknown_task_returns_404() -> None:

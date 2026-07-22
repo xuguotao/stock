@@ -11,6 +11,7 @@ from src.data_ops.mootdx_tasks import MOOTDX_TASK_DEFINITIONS
 
 VALID_TASK_STATUSES = {"disabled", "idle", "queued", "running", "success", "failed", "stale", "skipped"}
 RETIRED_TASK_KEYS = {"xdxr_sync"}
+MANUAL_OVERRIDE_KEY = "manual_override"
 
 
 def serialize_schedule_config(value: dict[str, Any]) -> str:
@@ -28,6 +29,20 @@ def parse_schedule_config(value: str | dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise ValueError("schedule_config must decode to an object")
     return parsed
+
+
+def manual_override_for_task(task_key: str, schedule_config: dict[str, Any]) -> dict[str, Any]:
+    """Return the one-shot override without exposing it as scheduled task input."""
+    override = schedule_config.get(MANUAL_OVERRIDE_KEY)
+    if override is None:
+        return {}
+    if not isinstance(override, dict):
+        raise ValueError(f"{task_key} manual_override must be an object")
+    return dict(override)
+
+
+def scheduled_config_without_manual_override(schedule_config: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in schedule_config.items() if key != MANUAL_OVERRIDE_KEY}
 
 
 @dataclass(frozen=True)

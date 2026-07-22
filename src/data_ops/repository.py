@@ -19,6 +19,7 @@ from src.data_ops.models import (
     default_task_configs,
     encode_progress_message,
     parse_schedule_config,
+    scheduled_config_without_manual_override,
 )
 
 
@@ -189,14 +190,23 @@ class ClickHouseDataOpsRepository:
             )],
         )
 
-    def request_manual_run(self, task_key: str, *, now: datetime | None = None) -> None:
+    def request_manual_run(
+        self,
+        task_key: str,
+        *,
+        manual_override: dict[str, Any] | None = None,
+        now: datetime | None = None,
+    ) -> None:
         config = self._get_config(task_key)
+        schedule_config = scheduled_config_without_manual_override(config.schedule_config)
+        if manual_override:
+            schedule_config["manual_override"] = dict(manual_override)
         self.upsert_task_config(
             DataOpsTaskConfig(
                 task_key=config.task_key,
                 enabled=config.enabled,
                 schedule_kind=config.schedule_kind,
-                schedule_config=config.schedule_config,
+                schedule_config=schedule_config,
                 max_runtime_seconds=config.max_runtime_seconds,
                 stale_after_seconds=config.stale_after_seconds,
                 manual_trigger=True,
@@ -214,7 +224,7 @@ class ClickHouseDataOpsRepository:
                 task_key=config.task_key,
                 enabled=config.enabled,
                 schedule_kind=config.schedule_kind,
-                schedule_config=config.schedule_config,
+                schedule_config=scheduled_config_without_manual_override(config.schedule_config),
                 max_runtime_seconds=config.max_runtime_seconds,
                 stale_after_seconds=config.stale_after_seconds,
                 manual_trigger=False,

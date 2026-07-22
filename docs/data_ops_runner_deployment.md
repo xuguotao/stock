@@ -137,3 +137,45 @@ systemctl enable --now stock-data-ops@maintenance.service
 - 最近错误。
 - runner 心跳。
 - 手动运行触发状态。
+
+## 手动触发审计（只读）
+
+Web 的“运行一次”只会在 `data_ops_task_config` 中写入 `manual_trigger` 与受限的 `schedule_config.manual_override`。不要通过 Web 进程执行同步。runner 消费后会清除这两个待消费字段，并写入运行与心跳审计。
+
+可用以下只读 SQL 验证同一任务的配置、最近运行和最近心跳链路：
+
+```sql
+select
+    config.task_key,
+    config.manual_trigger,
+    config.manual_triggered_at,
+    config.schedule_config,
+    run.status as run_status,
+    run.started_at,
+    run.finished_at,
+    run.error,
+    heartbeat.runner_id,
+    heartbeat.status as heartbeat_status,
+    heartbeat.heartbeat_at,
+    heartbeat.message
+from data_ops_task_config final as config
+left join (
+    select task_key, argMax(status, started_at) as status,
+           argMax(started_at, started_at) as started_at,
+           argMax(finished_at, started_at) as finished_at,
+           argMax(error, started_at) as error
+    from data_ops_task_runs
+    group by task_key
+) as run using (task_key)
+left join (
+    select task_key, argMax(runner_id, heartbeat_at) as runner_id,
+           argMax(status, heartbeat_at) as status,
+           max(heartbeat_at) as heartbeat_at,
+           argMax(message, heartbeat_at) as message
+    from data_ops_task_heartbeats
+    group by task_key
+) as heartbeat using (task_key)
+where config.task_key = 'minute5_intraday_sync';
+```
+
+The deprecated monitor, scheduler, and legacy maintenance endpoints return HTTP 410 with a task API migration target. Remove those adapters after the frontend and documented callers have used `/api/data/ops-tasks` exclusively for one release.

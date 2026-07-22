@@ -31,51 +31,24 @@ def test_data_center_minute5_sync_uses_selected_trade_date() -> None:
     assert "daily_latest_date" not in sync_minute5_body
 
 
-def test_data_center_page_controls_minute5_monitor() -> None:
+def test_data_center_page_uses_persisted_runner_tasks_instead_of_web_monitors() -> None:
     source = Path("frontend/src/pages/DataCenter.vue").read_text(encoding="utf-8")
     client = Path("frontend/src/api/client.ts").read_text(encoding="utf-8")
 
-    assert "分钟线持续更新" in source
-    assert "startMinute5Monitor" in source
-    assert "stopMinute5Monitor" in source
-    assert "loadMinute5Monitor" in source
-    assert "skip_reason" in source
-    assert "skip_count" in client
-    assert "started_count" in client
-    assert "max_fetch_symbols" in client
-    assert "完成 ${monitor.cycle_count} 次" in source
-    assert "remaining_symbols" in source
-    assert "剩余 ${remaining} 只待补" in source
-    assert "minute5MonitorSessionText" in source
-    assert "next_run_at" in source
-    assert "session: {" in client
-    assert "mode: string" in client
-    assert "getMinute5Monitor" in client
-    assert "startMinute5Monitor" in client
-    assert "stopMinute5Monitor" in client
+    assert "runDataOpsTaskOnce('minute5_intraday_sync'" in source
+    assert "runDataOpsTaskOnce('post_close_maintenance')" in source
+    assert "api.syncMinute5" not in source
+    assert "api.runDailyMaintenance" not in source
 
 
-def test_data_center_page_shows_quote_snapshot_monitor() -> None:
+def test_data_center_page_refreshes_persisted_task_status_only() -> None:
     source = Path("frontend/src/pages/DataCenter.vue").read_text(encoding="utf-8")
     client = Path("frontend/src/api/client.ts").read_text(encoding="utf-8")
 
-    assert "行情快照采集" in source
-    assert "quoteSnapshotMonitorText" in source
-    assert "getQuoteSnapshotMonitor" in client
-    assert "QuoteSnapshotMonitorStatus" in client
-    assert "quote-snapshot-monitor" in client
-
-
-def test_data_center_page_shows_data_ops_scheduler() -> None:
-    source = Path("frontend/src/pages/DataCenter.vue").read_text(encoding="utf-8")
-    client = Path("frontend/src/api/client.ts").read_text(encoding="utf-8")
-
-    assert "自动数据运维" in source
-    assert "dataOpsSchedulerText" in source
-    assert "getDataOpsScheduler" in source
-    assert "DataOpsSchedulerStatus" in client
-    assert "post_close_maintenance" in client
-    assert "ops-scheduler" in client
+    assert "api.getDataOpsTasks" in source
+    assert "api.getMinute5Monitor" not in source
+    assert "api.getQuoteSnapshotMonitor" not in source
+    assert "api.getDataOpsScheduler" not in source
 
 
 def test_data_center_page_shows_persisted_data_ops_tasks_after_health_matrix() -> None:

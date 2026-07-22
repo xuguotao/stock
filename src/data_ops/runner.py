@@ -14,7 +14,11 @@ from typing import Any, Callable
 from src.data_ops.config import load_data_ops_config
 from src.data_ops.handlers import TaskHandler, build_default_handlers
 from src.data_ops.mootdx_tasks import MOOTDX_TASK_KEYS
-from src.data_ops.models import encode_progress_message
+from src.data_ops.models import (
+    encode_progress_message,
+    manual_override_for_task,
+    scheduled_config_without_manual_override,
+)
 from src.data_ops.repository import ClickHouseDataOpsRepository
 from src.data_ops.scheduler import should_run_task
 from src.trading.scheduler import TradingScheduler
@@ -100,7 +104,9 @@ class DataOpsRunner:
                 now=now,
             )
             try:
-                params = dict(task_config.schedule_config)
+                params = scheduled_config_without_manual_override(task_config.schedule_config)
+                if task_config.manual_trigger:
+                    params.update(manual_override_for_task(task_config.task_key, task_config.schedule_config))
                 params["progress"] = self._progress_callback(task_config.task_key)
                 params["manual_trigger"] = task_config.manual_trigger
                 result = handler(params)

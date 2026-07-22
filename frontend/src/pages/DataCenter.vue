@@ -505,16 +505,6 @@
                 />
                 <el-button size="small" :loading="syncingMinute5" @click="syncMinute5">更新 5分钟线</el-button>
               </div>
-              <div v-if="row.key === 'minute5-monitor'" class="inline-control">
-                <el-button
-                  size="small"
-                  :type="minute5Monitor?.running ? 'warning' : 'success'"
-                  :loading="monitorChanging"
-                  @click="toggleMinute5Monitor"
-                >
-                  {{ minute5Monitor?.running ? '停止持续更新' : '启动持续更新' }}
-                </el-button>
-              </div>
             </div>
             <el-tag :type="row.type" effect="plain">{{ row.status }}</el-tag>
           </div>
@@ -764,7 +754,6 @@ const syncingMinute5 = ref(false)
 const maintaining = ref(false)
 const repairingHealth = ref(false)
 const repairPlanLoading = ref(false)
-const monitorChanging = ref(false)
 const minute5Job = ref<JobRecord | null>(null)
 const maintenanceJob = ref<JobRecord | null>(null)
 const healthRepairJob = ref<JobRecord | null>(null)
@@ -932,27 +921,6 @@ const operationRows = computed(() => [
     type: jobStatusType(minute5Job.value?.status ?? (syncingMinute5.value ? 'running' : 'pending')),
     detail: minute5Job.value?.progress.message || `目标日期 ${minute5TradeDate.value}`
   },
-  {
-    key: 'minute5-monitor',
-    title: '分钟线持续更新',
-    status: minute5Monitor.value?.running ? 'running' : 'stopped',
-    type: minute5Monitor.value?.running ? 'success' : 'info',
-    detail: minute5MonitorText.value
-  },
-  {
-    key: 'quote-monitor',
-    title: '行情快照采集',
-    status: quoteSnapshotMonitor.value?.running ? 'running' : 'stopped',
-    type: quoteSnapshotMonitor.value?.running ? 'success' : 'info',
-    detail: quoteSnapshotMonitorText.value
-  },
-  {
-    key: 'data-ops-scheduler',
-    title: '自动数据运维',
-    status: dataOpsScheduler.value?.running ? 'running' : 'stopped',
-    type: dataOpsScheduler.value?.running ? 'success' : 'info',
-    detail: dataOpsSchedulerText.value
-  }
 ])
 const dataOpsTaskRows = computed(() => dataOpsTasks.value)
 const consumerReadinessRows = computed(() => {
@@ -1166,11 +1134,8 @@ const dataOpsSchedulerText = computed(() => {
 async function loadData() {
   loading.value = true
   try {
-    const [reliabilityResult, monitorResult, quoteSnapshotMonitorResult, dataOpsSchedulerResult, dataOpsTasksResult, tailMlAuditResult, qualityCalendarResult] = await Promise.allSettled([
+    const [reliabilityResult, dataOpsTasksResult, tailMlAuditResult, qualityCalendarResult] = await Promise.allSettled([
       api.getDataReliability(),
-      api.getMinute5Monitor(),
-      api.getQuoteSnapshotMonitor(),
-      api.getDataOpsScheduler(),
       api.getDataOpsTasks(),
       api.getTailMlAudit(),
       loadQualityCalendar()
@@ -1180,9 +1145,6 @@ async function loadData() {
     reliabilityReport.value = reliabilityResponse
     dataStatus.value = reliabilityResponse.data_status
     repairPlan.value = reliabilityResponse.repair_plan
-    if (monitorResult.status === 'fulfilled') minute5Monitor.value = monitorResult.value
-    if (quoteSnapshotMonitorResult.status === 'fulfilled') quoteSnapshotMonitor.value = quoteSnapshotMonitorResult.value
-    if (dataOpsSchedulerResult.status === 'fulfilled') dataOpsScheduler.value = dataOpsSchedulerResult.value
     if (dataOpsTasksResult.status === 'fulfilled') dataOpsTasks.value = dataOpsTasksResult.value.items
     if (tailMlAuditResult.status === 'fulfilled') {
       tailMlAudit.value = tailMlAuditResult.value
@@ -1211,16 +1173,7 @@ async function loadRepairPlan() {
 
 async function refreshOperationalStatus() {
   try {
-    const [monitorResponse, quoteSnapshotMonitorResponse, dataOpsSchedulerResponse, dataOpsTasksResponse] = await Promise.all([
-      api.getMinute5Monitor(),
-      api.getQuoteSnapshotMonitor(),
-      api.getDataOpsScheduler(),
-      api.getDataOpsTasks()
-    ])
-    minute5Monitor.value = monitorResponse
-    quoteSnapshotMonitor.value = quoteSnapshotMonitorResponse
-    dataOpsScheduler.value = dataOpsSchedulerResponse
-    dataOpsTasks.value = dataOpsTasksResponse.items
+    dataOpsTasks.value = (await api.getDataOpsTasks()).items
   } catch {
     // Keep the last known status on transient refresh failures.
   }
@@ -1327,51 +1280,6 @@ async function loadDataStatusFallback() {
   repairPlan.value = await api.getDataHealthRepairPlan()
 }
 
-async function loadMinute5Monitor() {
-  try {
-    minute5Monitor.value = await api.getMinute5Monitor()
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '加载分钟线持续更新状态失败')
-  }
-}
-
-async function toggleMinute5Monitor() {
-  if (minute5Monitor.value?.running) {
-    await stopMinute5Monitor()
-  } else {
-    await startMinute5Monitor()
-  }
-}
-
-async function startMinute5Monitor() {
-  monitorChanging.value = true
-  try {
-    minute5Monitor.value = await api.startMinute5Monitor({
-      trade_date: minute5TradeDate.value,
-      interval_seconds: 60,
-      limit: 0,
-      include_st: false
-    })
-    ElMessage.success('分钟线持续更新已启动')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '启动持续更新失败')
-  } finally {
-    monitorChanging.value = false
-  }
-}
-
-async function stopMinute5Monitor() {
-  monitorChanging.value = true
-  try {
-    minute5Monitor.value = await api.stopMinute5Monitor()
-    ElMessage.success('分钟线持续更新已停止')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '停止持续更新失败')
-  } finally {
-    monitorChanging.value = false
-  }
-}
-
 async function syncMinute5() {
   if (!minute5TradeDate.value) {
     ElMessage.warning('请选择 5分钟线日期')
@@ -1389,16 +1297,9 @@ async function syncMinute5() {
 
   syncingMinute5.value = true
   try {
-    const response = await api.syncMinute5({
-      trade_date: minute5TradeDate.value,
-      limit: 0,
-      include_st: false
-    })
-    const completed = await pollMinute5Job(response.job_id)
-    if (completed) {
-      ElMessage.success('5分钟线更新完成')
-      await loadData()
-    }
+    await api.runDataOpsTaskOnce('minute5_intraday_sync', { trade_date: minute5TradeDate.value, limit: 0, include_st: false })
+    ElMessage.success('已提交 runner 手动运行请求')
+    await refreshOperationalStatus()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '5分钟线更新失败')
   } finally {
@@ -1420,18 +1321,9 @@ async function runDailyMaintenance() {
 
   maintaining.value = true
   try {
-    const response = await api.runDailyMaintenance({
-      trade_date: tradeDate ?? null,
-      retry_no_data: true,
-      run_strategy_review: true,
-      strategy_limit: 500,
-      strategy_top_n: 10
-    })
-    const completed = await pollMaintenanceJob(response.job_id)
-    if (completed) {
-      ElMessage.success('日常维护完成')
-      await loadData()
-    }
+    await api.runDataOpsTaskOnce('post_close_maintenance')
+    ElMessage.success('已提交 runner 日终维护请求')
+    await refreshOperationalStatus()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '日常维护失败')
   } finally {
