@@ -911,6 +911,33 @@ export interface MootdxXdxrRunDetail {
   }>
 }
 
+export type ResearchAdjustmentRefreshDecision = 'published' | 'noop' | 'blocked' | 'failed'
+
+export interface ResearchAdjustmentRefreshAudit {
+  refresh_id: string
+  attempted_at: string | null
+  previous_run_id: string | null
+  previous_input_ingest_seq: number
+  decision: ResearchAdjustmentRefreshDecision | string
+  block_reason: string
+  upstream_status: Record<string, unknown>
+  upstream_status_json: string
+  published_run_id: string | null
+  details: Record<string, unknown>
+  details_json: string
+}
+
+export interface ResearchAdjustmentRefreshAuditDetail extends ResearchAdjustmentRefreshAudit {
+  published_run: {
+    run_id: string
+    formula_version: string
+    status: string
+    published_at: string | null
+    input_watermark: string | null
+    input_ingest_seq: number | null
+  } | null
+}
+
 export interface DailyMaintenancePayload {
   trade_date?: string | null
   retry_no_data?: boolean
@@ -1527,6 +1554,16 @@ export const api = {
     if (params.limit !== undefined) query.set('limit', String(params.limit))
     const suffix = query.size ? `?${query}` : ''
     return request<{ item: MootdxXdxrRunDetail }>(`/api/data/mootdx/xdxr-quality/runs/${encodeURIComponent(runId)}${suffix}`)
+  },
+  getResearchAdjustmentRefreshAudits(params: { limit?: number; decision?: ResearchAdjustmentRefreshDecision } = {}) {
+    const query = new URLSearchParams()
+    if (params.limit !== undefined) query.set('limit', String(params.limit))
+    if (params.decision) query.set('decision', params.decision)
+    const suffix = query.size ? `?${query}` : ''
+    return request<{ items: ResearchAdjustmentRefreshAudit[] }>(`/api/data/research-adjustment-refresh-audits${suffix}`)
+  },
+  getResearchAdjustmentRefreshAudit(refreshId: string) {
+    return request<{ item: ResearchAdjustmentRefreshAuditDetail }>(`/api/data/research-adjustment-refresh-audits/${encodeURIComponent(refreshId)}`)
   },
   createMootdxDailyGapRepair(items: Array<{ symbol: string; start_date: string; end_date: string; evidence: string }>) {
     return request<{ job_id: string }>('/api/data/mootdx/daily-quality/repair', { method: 'POST', body: JSON.stringify({ items }) })

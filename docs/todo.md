@@ -8,7 +8,7 @@
 
 ## 接下来
 
-- [ ] 在 Web 后台展示 `research_adjustment_refresh_audits`，让复权刷新状态、阻断原因和发布版本可见。
+- [x] 在 Web 后台展示 `research_adjustment_refresh_audits`，让复权刷新状态、阻断原因和发布版本可见。
 - [ ] 将正式手工数据任务统一收敛到 data-ops runner 的手动触发入口。
 - [ ] 为数据库数据字典增加可生成的结构部分，降低字段变更后的文档漂移。
 - [ ] 完成主分支推送、部署与 data-ops runner 重启后的运行验收。

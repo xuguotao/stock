@@ -8,6 +8,7 @@ import CatalogQuality from './pages/CatalogQuality.vue'
 import DailyKlineQuality from './pages/DailyKlineQuality.vue'
 import MootdxMonitor from './pages/MootdxMonitor.vue'
 import XdxrQuality from './pages/XdxrQuality.vue'
+import ResearchAdjustmentRefreshAudits from './pages/ResearchAdjustmentRefreshAudits.vue'
 import OptionsStrategy from './pages/OptionsStrategy.vue'
 import ReitsChannel from './pages/ReitsChannel.vue'
 import SignalReview from './pages/SignalReview.vue'
@@ -28,6 +29,7 @@ export const navigationRoutes = [
   { name: 'mootdx-catalog-quality', label: 'Mootdx 目录质量' },
   { name: 'mootdx-daily-quality', label: 'Mootdx 日线质量' },
   { name: 'mootdx-xdxr-quality', label: 'Mootdx XDXR 质量' },
+  { name: 'research-adjustment-refresh-audits', label: '研究复权刷新审计' },
   { name: 'stock-list', label: '股票列表' },
   { name: 'stock-readiness', label: '策略数据就绪度' },
   { name: 'tail-live', label: '今日尾盘选股' },
@@ -90,6 +92,7 @@ export const router = createRouter({
     { path: '/mootdx/catalog-quality', name: 'mootdx-catalog-quality', component: CatalogQuality },
     { path: '/mootdx/daily-quality', name: 'mootdx-daily-quality', component: DailyKlineQuality },
     { path: '/mootdx/xdxr-quality', name: 'mootdx-xdxr-quality', component: XdxrQuality },
+    { path: '/research-adjustment-refresh-audits', name: 'research-adjustment-refresh-audits', component: ResearchAdjustmentRefreshAudits },
     { path: '/stocks', name: 'stock-list', component: StockList },
     { path: '/stock-readiness', name: 'stock-readiness', component: StockReadiness },
     {

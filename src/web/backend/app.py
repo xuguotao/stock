@@ -35,6 +35,7 @@ from src.web.backend.backtests import TailBacktestRequest, run_tail_backtest
 from src.web.backend.data_ops_scheduler import DataOpsScheduler, DataOpsSchedulerConfig
 from src.web.backend.mootdx_monitor import MootdxMonitorService
 from src.web.backend.mootdx_quality import MootdxQualityService
+from src.web.backend.research_adjustment_refresh_audits import ResearchAdjustmentRefreshAuditService
 from src.data_ops.models import DataOpsTaskConfig
 from src.data_ops.repository import ClickHouseDataOpsRepository
 from src.web.backend.data_quality_calendar import DataQualityCalendarService
@@ -79,6 +80,7 @@ from src.web.backend.watchlist_monitor import get_watchlist_config, get_watchlis
 TAIL_RESULT_ENRICHMENT_RANK_LIMIT = 300
 _MOOTDX_XDXR_RUN_STATUSES = {"success", "failed"}
 _MOOTDX_XDXR_AUDIT_STATUSES = {"success", "empty", "error"}
+_RESEARCH_ADJUSTMENT_REFRESH_DECISIONS = {"published", "noop", "blocked", "failed"}
 _STOCK_UNIVERSE_RULE_KEYS = (
     "lookback_days",
     "min_trading_days",
@@ -289,6 +291,7 @@ def create_app(
     mootdx_daily_gap_verify_runner=verify_mootdx_daily_gaps,
     mootdx_monitor_service=None,
     mootdx_quality_service=None,
+    research_adjustment_refresh_audit_service=None,
     data_quality_calendar_service=None,
     minute5_quality_service=None,
     clickhouse_dataset_builder=build_clickhouse_research_dataset,
@@ -412,6 +415,7 @@ def create_app(
     app.state.mootdx_daily_gap_verify_runner = mootdx_daily_gap_verify_runner
     app.state.mootdx_monitor_service = mootdx_monitor_service or MootdxMonitorService(repository=app.state.data_ops_repository)
     app.state.mootdx_quality_service = mootdx_quality_service or MootdxQualityService(job_store=store)
+    app.state.research_adjustment_refresh_audit_service = research_adjustment_refresh_audit_service or ResearchAdjustmentRefreshAuditService()
     app.state.data_quality_calendar = data_quality_calendar_service or DataQualityCalendarService()
     app.state.minute5_quality = minute5_quality_service or Minute5QualityService()
 
@@ -954,6 +958,21 @@ def create_app(
         item = app.state.mootdx_quality_service.xdxr_run_detail(run_id, status=status, limit=limit)
         if item is None:
             raise HTTPException(status_code=404, detail="Mootdx XDXR run not found")
+        return {"item": item}
+
+    @app.get("/api/data/research-adjustment-refresh-audits")
+    def get_research_adjustment_refresh_audits(limit: int = 30, decision: str | None = None) -> dict[str, Any]:
+        if not 1 <= limit <= 100:
+            raise HTTPException(status_code=400, detail="limit must be between 1 and 100")
+        if decision is not None and decision not in _RESEARCH_ADJUSTMENT_REFRESH_DECISIONS:
+            raise HTTPException(status_code=400, detail="decision must be published, noop, blocked, or failed")
+        return app.state.research_adjustment_refresh_audit_service.list_audits(limit=limit, decision=decision)
+
+    @app.get("/api/data/research-adjustment-refresh-audits/{refresh_id}")
+    def get_research_adjustment_refresh_audit(refresh_id: str) -> dict[str, Any]:
+        item = app.state.research_adjustment_refresh_audit_service.get_audit(refresh_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="research adjustment refresh audit not found")
         return {"item": item}
 
     @app.post("/api/data/mootdx/daily-quality/repair")
