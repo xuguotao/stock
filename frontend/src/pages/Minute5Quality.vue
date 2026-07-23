@@ -96,16 +96,6 @@
             回补当前日期缺口
           </el-button>
         </div>
-        <div v-if="missingRepairJob" class="sync-progress">
-          <div class="sync-progress-header">
-            <span>缺口回补：{{ missingRepairJob.progress.message || missingRepairJob.status }}</span>
-            <el-tag :type="jobStatusType(missingRepairJob.status)" effect="plain">{{ missingRepairJob.status }}</el-tag>
-          </div>
-          <el-progress
-            :percentage="missingRepairJob.progress.percent"
-            :status="missingRepairJob.status === 'failed' ? 'exception' : missingRepairJob.status === 'success' ? 'success' : undefined"
-          />
-        </div>
         <el-table :data="minute5MissingSymbols" height="300" empty-text="暂无缺口标的">
           <el-table-column prop="symbol" label="代码" width="92" />
           <el-table-column prop="name" label="名称" min-width="120" show-overflow-tooltip />
@@ -135,16 +125,6 @@
         >
           修复当前日期异常
         </el-button>
-      </div>
-      <div v-if="invalidRepairJob" class="sync-progress">
-        <div class="sync-progress-header">
-          <span>异常修复：{{ invalidRepairJob.progress.message || invalidRepairJob.status }}</span>
-          <el-tag :type="jobStatusType(invalidRepairJob.status)" effect="plain">{{ invalidRepairJob.status }}</el-tag>
-        </div>
-        <el-progress
-          :percentage="invalidRepairJob.progress.percent"
-          :status="invalidRepairJob.status === 'failed' ? 'exception' : invalidRepairJob.status === 'success' ? 'success' : undefined"
-        />
       </div>
       <el-table :data="minute5InvalidRows" height="280" empty-text="暂无异常记录">
         <el-table-column prop="datetime" label="时间" min-width="150" />
@@ -303,7 +283,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api, type DataOpsTaskStatus, type JobRecord, type JobStatus, type Minute5QualityBackfillPlan, type Minute5QualityBar, type Minute5QualityBucket, type Minute5QualityDay, type Minute5QualityInvalidRow, type Minute5QualityMissingSymbol, type Minute5QualitySampleItem, type Minute5QualitySummary } from '../api/client'
+import { api, type DataOpsTaskStatus, type Minute5QualityBackfillPlan, type Minute5QualityBar, type Minute5QualityBucket, type Minute5QualityDay, type Minute5QualityInvalidRow, type Minute5QualityMissingSymbol, type Minute5QualitySampleItem, type Minute5QualitySummary } from '../api/client'
 
 const minute5QualityLoading = ref(false)
 const minute5QualitySummary = ref<Minute5QualitySummary | null>(null)
@@ -319,8 +299,6 @@ const minute5QualityDateInitialized = ref(false)
 const minute5QualitySampleMode = ref('random')
 const minute5QualitySelectedSymbol = ref('')
 const minute5Task = ref<DataOpsTaskStatus | null>(null)
-const invalidRepairJob = ref<JobRecord | null>(null)
-const missingRepairJob = ref<JobRecord | null>(null)
 const repairingInvalidRows = ref(false)
 const repairingMissingRows = ref(false)
 const hasMinute5MissingRows = computed(() => (minute5BackfillPlan.value?.summary.missing_symbols ?? 0) > 0)
@@ -480,17 +458,15 @@ async function repairInvalidRows() {
 
   repairingInvalidRows.value = true
   try {
-    const response = await api.repairMinute5InvalidRows({
+    await api.runDataOpsTaskOnce('minute5_quality_repair', {
+      repair_kind: 'invalid',
       trade_date: minute5QualityDate.value,
       symbols,
       mode: 'delete_and_refetch',
       limit: 1000
     })
-    const completed = await pollInvalidRepairJob(response.job_id)
-    if (completed) {
-      ElMessage.success(`${minute5QualityDate.value} 异常修复完成`)
-      await loadMinute5Quality()
-    }
+    ElMessage.success(`${minute5QualityDate.value} 异常修复已提交 runner`)
+    await loadMinute5Quality()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '异常分钟线修复失败')
   } finally {
@@ -520,16 +496,14 @@ async function repairMissingRows() {
 
   repairingMissingRows.value = true
   try {
-    const response = await api.repairMinute5MissingRows({
+    await api.runDataOpsTaskOnce('minute5_quality_repair', {
+      repair_kind: 'missing',
       trade_date: minute5QualityDate.value,
       symbols: null,
       limit: 10000
     })
-    const completed = await pollMissingRepairJob(response.job_id)
-    if (completed) {
-      ElMessage.success(`${minute5QualityDate.value} 缺口回补完成`)
-      await loadMinute5Quality()
-    }
+    ElMessage.success(`${minute5QualityDate.value} 缺口回补已提交 runner`)
+    await loadMinute5Quality()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '缺口分钟线回补失败')
   } finally {
@@ -537,37 +511,6 @@ async function repairMissingRows() {
   }
 }
 
-async function pollInvalidRepairJob(jobId: string) {
-  for (let attempt = 0; attempt < 600; attempt += 1) {
-    invalidRepairJob.value = await api.getJob(jobId)
-    if (invalidRepairJob.value.status === 'success') return true
-    if (invalidRepairJob.value.status === 'failed') {
-      ElMessage.error(invalidRepairJob.value.error ?? '异常分钟线修复失败')
-      return false
-    }
-    await sleep(1000)
-  }
-  ElMessage.warning('异常修复仍在运行，请稍后刷新任务状态')
-  return false
-}
-
-async function pollMissingRepairJob(jobId: string) {
-  for (let attempt = 0; attempt < 600; attempt += 1) {
-    missingRepairJob.value = await api.getJob(jobId)
-    if (missingRepairJob.value.status === 'success') return true
-    if (missingRepairJob.value.status === 'failed') {
-      ElMessage.error(missingRepairJob.value.error ?? '缺口分钟线回补失败')
-      return false
-    }
-    await sleep(1000)
-  }
-  ElMessage.warning('缺口回补仍在运行，请稍后刷新任务状态')
-  return false
-}
-
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
 
 function todayLabel() {
   return new Date().toLocaleDateString('en-CA')
@@ -585,13 +528,6 @@ function qualityTagType(status?: string) {
   if (status === 'ok' || status === 'success') return 'success'
   if (status === 'warning' || status === 'partial' || status === 'needs_backfill') return 'warning'
   if (status === 'missing' || status === 'unavailable' || status === 'failed' || status === 'stale') return 'danger'
-  return 'info'
-}
-
-function jobStatusType(status: JobStatus) {
-  if (status === 'success') return 'success'
-  if (status === 'failed') return 'danger'
-  if (status === 'running') return 'warning'
   return 'info'
 }
 

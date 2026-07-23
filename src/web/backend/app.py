@@ -9,9 +9,9 @@ from time import perf_counter
 from typing import Any, Literal
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from src.data.clickhouse_minute5_sync import sync_clickhouse_minute5_history_window, sync_clickhouse_minute5_kline
+from src.data.clickhouse_minute5_sync import sync_clickhouse_minute5_kline
 from src.data.clickhouse_quote_snapshot_sync import sync_clickhouse_quote_snapshots
 from src.data.clickhouse_source import ClickHouseStockDataSource
 from src.data.clickhouse_table_maintenance import optimize_quote_snapshot_rollups
@@ -84,6 +84,12 @@ _STOCK_UNIVERSE_RULE_KEYS = (
     "min_listing_age_days",
     "include_beijing",
 )
+_DATA_HEALTH_REPAIR_ACTION_KEYS = frozenset({
+    "minute5_sync",
+    "daily_from_minute5",
+    "quote_snapshot_sync",
+    "quote_rollup_optimize",
+})
 
 
 def _deprecated_data_ops_endpoint(migration_target: str) -> HTTPException:
@@ -100,19 +106,26 @@ def _deprecated_data_ops_endpoint(migration_target: str) -> HTTPException:
 def _validated_manual_override(task_key: str, manual_override: dict[str, Any]) -> dict[str, Any]:
     if not manual_override:
         return {}
-    if task_key == "minute5_intraday_sync":
-        return SyncMinute5Request.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
-    if task_key == "quote_snapshot_capture":
-        return QuoteSnapshotManualOverrideRequest.model_validate(manual_override).model_dump(exclude_none=True)
+    try:
+        if task_key == "minute5_intraday_sync":
+            return SyncMinute5Request.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
+        if task_key == "quote_snapshot_capture":
+            return QuoteSnapshotManualOverrideRequest.model_validate(manual_override).model_dump(exclude_none=True)
+        if task_key == "minute5_quality_repair":
+            return Minute5QualityRepairManualOverrideRequest.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
+        if task_key == "data_health_repair":
+            return DataHealthRepairRequest.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors()) from exc
     if task_key == "post_close_maintenance":
         raise HTTPException(status_code=422, detail="post_close_maintenance does not accept manual overrides")
     raise HTTPException(status_code=422, detail=f"{task_key} does not accept manual overrides")
 
 
-def _request_data_ops_manual_run(repository: Any, task_key: str, manual_override: dict[str, Any]) -> None:
+def _request_data_ops_manual_run(repository: Any, task_key: str, manual_override: dict[str, Any]) -> str | None:
     if task_key not in {config.task_key for config in repository.list_task_configs()}:
         raise HTTPException(status_code=404, detail="Data ops task not found")
-    repository.request_manual_run(task_key, manual_override=manual_override or None)
+    return repository.request_manual_run(task_key, manual_override=manual_override or None)
 
 
 def _parse_optional_iso_date(value: str | None, *, parameter: str) -> date | None:
@@ -130,6 +143,8 @@ class CreateJobRequest(BaseModel):
 
 
 class SyncMinute5Request(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     trade_date: date
     limit: int = Field(default=0, ge=0)
     symbols: list[str] | None = None
@@ -137,6 +152,8 @@ class SyncMinute5Request(BaseModel):
 
 
 class Minute5InvalidRepairRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     trade_date: date
     symbols: list[str] | None = None
     mode: Literal["refetch", "delete_and_refetch"] = "delete_and_refetch"
@@ -144,6 +161,8 @@ class Minute5InvalidRepairRequest(BaseModel):
 
 
 class Minute5MissingRepairRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     trade_date: date
     symbols: list[str] | None = None
     limit: int = Field(default=10000, ge=1, le=10000)
@@ -171,7 +190,34 @@ class TailModelTrainRequest(BaseModel):
 
 
 class DataHealthRepairRequest(BaseModel):
-    action_keys: list[str] | None = None
+    model_config = ConfigDict(extra="forbid")
+
+    action_keys: list[str] | None = Field(default=None, max_length=20)
+
+    @model_validator(mode="after")
+    def validate_action_keys(self) -> "DataHealthRepairRequest":
+        unsupported = sorted(set(self.action_keys or []) - _DATA_HEALTH_REPAIR_ACTION_KEYS)
+        if unsupported:
+            raise ValueError(f"unsupported data health repair actions: {', '.join(unsupported)}")
+        return self
+
+
+class Minute5QualityRepairManualOverrideRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    repair_kind: Literal["invalid", "missing"]
+    trade_date: date
+    symbols: list[str] | None = Field(default=None, max_length=10_000)
+    mode: Literal["refetch", "delete_and_refetch"] | None = None
+    limit: int | None = Field(default=None, ge=1, le=10_000)
+
+    @model_validator(mode="after")
+    def validate_repair_contract(self) -> "Minute5QualityRepairManualOverrideRequest":
+        if self.repair_kind == "missing" and self.mode is not None:
+            raise ValueError("missing repair does not accept mode")
+        if self.repair_kind == "invalid" and self.limit is not None and self.limit > 5_000:
+            raise ValueError("invalid repair limit must not exceed 5000")
+        return self
 
 
 class DataOpsTaskConfigRequest(BaseModel):
@@ -183,10 +229,14 @@ class DataOpsTaskConfigRequest(BaseModel):
 
 
 class DataOpsManualRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     manual_override: dict[str, Any] = Field(default_factory=dict)
 
 
 class QuoteSnapshotManualOverrideRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     limit: int | None = Field(default=None, ge=0)
     include_st: bool | None = None
     chunk_size: int | None = Field(default=None, ge=50, le=1000)
@@ -306,7 +356,6 @@ def create_app(
     fund_tail_opportunity_refresher: FundTailOpportunityRefresher | None = None,
     fund_tail_metadata_lookup_runner=lookup_fund_metadata,
     minute5_sync_runner=sync_clickhouse_minute5_kline,
-    minute5_invalid_repair_runner=sync_clickhouse_minute5_history_window,
     minute5_monitor_session_checker=None,
     auto_start_minute5_monitor: bool = False,
     minute5_auto_interval_seconds: int = 60,
@@ -382,7 +431,6 @@ def create_app(
         else _default_fund_tail_repository(fund_tail_data_dir)
     )
     app.state.minute5_sync_runner = minute5_sync_runner
-    app.state.minute5_invalid_repair_runner = minute5_invalid_repair_runner
     app.state.quote_snapshot_sync_runner = quote_snapshot_sync_runner
     app.state.data_status_runner = data_status_runner
     app.state.stock_list_runner = stock_list_runner
@@ -528,54 +576,34 @@ def create_app(
         return app.state.minute5_quality.backfill_plan(start=start, end=end, limit=limit)
 
     @app.post("/api/data/minute5-quality/repair-invalid")
-    def create_minute5_invalid_repair(
-        payload: Minute5InvalidRepairRequest,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, str]:
-        job = store.create_job("minute5_invalid_repair", payload.model_dump(mode="json"))
-        if app.state.run_jobs_inline:
-            _run_minute5_invalid_repair_job(
-                store,
-                app.state.minute5_quality,
-                app.state.minute5_invalid_repair_runner,
-                job.id,
-                payload,
-            )
-        else:
-            background_tasks.add_task(
-                _run_minute5_invalid_repair_job,
-                store,
-                app.state.minute5_quality,
-                app.state.minute5_invalid_repair_runner,
-                job.id,
-                payload,
-            )
-        return {"job_id": job.id}
+    def create_minute5_invalid_repair(payload: Minute5InvalidRepairRequest) -> dict[str, Any]:
+        request_id = _request_data_ops_manual_run(
+            app.state.data_ops_repository,
+            "minute5_quality_repair",
+            _validated_manual_override("minute5_quality_repair", {
+                "repair_kind": "invalid",
+                **payload.model_dump(mode="json", exclude_none=True),
+            }),
+        )
+        response: dict[str, Any] = {"task_key": "minute5_quality_repair", "manual_trigger": True}
+        if request_id is not None:
+            response["request_id"] = request_id
+        return response
 
     @app.post("/api/data/minute5-quality/repair-missing")
-    def create_minute5_missing_repair(
-        payload: Minute5MissingRepairRequest,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, str]:
-        job = store.create_job("minute5_missing_repair", payload.model_dump(mode="json"))
-        if app.state.run_jobs_inline:
-            _run_minute5_missing_repair_job(
-                store,
-                app.state.minute5_quality,
-                app.state.minute5_invalid_repair_runner,
-                job.id,
-                payload,
-            )
-        else:
-            background_tasks.add_task(
-                _run_minute5_missing_repair_job,
-                store,
-                app.state.minute5_quality,
-                app.state.minute5_invalid_repair_runner,
-                job.id,
-                payload,
-            )
-        return {"job_id": job.id}
+    def create_minute5_missing_repair(payload: Minute5MissingRepairRequest) -> dict[str, Any]:
+        request_id = _request_data_ops_manual_run(
+            app.state.data_ops_repository,
+            "minute5_quality_repair",
+            _validated_manual_override("minute5_quality_repair", {
+                "repair_kind": "missing",
+                **payload.model_dump(mode="json", exclude_none=True),
+            }),
+        )
+        response: dict[str, Any] = {"task_key": "minute5_quality_repair", "manual_trigger": True}
+        if request_id is not None:
+            response["request_id"] = request_id
+        return response
 
     @app.get("/api/stocks")
     def list_stocks() -> dict[str, Any]:
@@ -685,39 +713,16 @@ def create_app(
         return {**report, "data_status": status, "repair_plan": repair_plan}
 
     @app.post("/api/data/health-repair")
-    def create_data_health_repair(
-        payload: DataHealthRepairRequest,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, Any]:
-        job = store.create_job("data_health_repair", payload.model_dump(mode="json"))
-
-        if app.state.run_jobs_inline:
-            _run_data_health_repair_job(
-                store,
-                app.state.minute5_sync_runner,
-                app.state.quote_snapshot_sync_runner,
-                app.state.data_status_runner,
-                job.id,
-                payload,
-                daily_repair_runner=app.state.daily_repair_runner,
-                quality_snapshot_writer=app.state.quality_snapshot_writer,
-                quote_rollup_optimizer=app.state.quote_rollup_optimizer,
-            )
-        else:
-            background_tasks.add_task(
-                _run_data_health_repair_job,
-                store,
-                app.state.minute5_sync_runner,
-                app.state.quote_snapshot_sync_runner,
-                app.state.data_status_runner,
-                job.id,
-                payload,
-                daily_repair_runner=app.state.daily_repair_runner,
-                quality_snapshot_writer=app.state.quality_snapshot_writer,
-                quote_rollup_optimizer=app.state.quote_rollup_optimizer,
-            )
-
-        return {"job_id": job.id}
+    def create_data_health_repair(payload: DataHealthRepairRequest) -> dict[str, Any]:
+        request_id = _request_data_ops_manual_run(
+            app.state.data_ops_repository,
+            "data_health_repair",
+            _validated_manual_override("data_health_repair", payload.model_dump(mode="json", exclude_none=True)),
+        )
+        response: dict[str, Any] = {"task_key": "data_health_repair", "manual_trigger": True}
+        if request_id is not None:
+            response["request_id"] = request_id
+        return response
 
     @app.get("/api/stocks/{symbol}/trend")
     def get_stock_trend(
@@ -816,12 +821,15 @@ def create_app(
 
     @app.post("/api/data/ops-tasks/{task_key}/run-once")
     def run_data_ops_task_once(task_key: str, payload: DataOpsManualRunRequest | None = None) -> dict[str, Any]:
-        _request_data_ops_manual_run(
+        request_id = _request_data_ops_manual_run(
             app.state.data_ops_repository,
             task_key,
             _validated_manual_override(task_key, (payload or DataOpsManualRunRequest()).manual_override),
         )
-        return {"task_key": task_key, "manual_trigger": True}
+        response: dict[str, Any] = {"task_key": task_key, "manual_trigger": True}
+        if request_id is not None:
+            response["request_id"] = request_id
+        return response
 
     @app.get("/api/data/mootdx/monitor")
     def get_mootdx_monitor(audit_limit: int = 50) -> dict[str, Any]:
@@ -1986,104 +1994,6 @@ def _run_stock_readiness_repair_job(
     store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "策略数据就绪度回补完成"))
 
 
-def _run_minute5_sync_job(
-    store: JobStore,
-    runner,
-    data_status_runner,
-    job_id: str,
-    payload: SyncMinute5Request,
-) -> None:
-    store.update_job(job_id, status="running", progress=_progress(5, "starting", "5m 分钟线更新启动"))
-    try:
-        sync_result = runner(
-            trade_date=payload.trade_date,
-            limit=payload.limit,
-            symbols=payload.symbols,
-            include_st=payload.include_st,
-            progress=lambda percent, stage, message: store.update_job(
-                job_id,
-                status="running",
-                progress=_progress(percent, stage, message),
-            ),
-        )
-        result = {
-            "sync": sync_result,
-            "status": data_status_runner(),
-        }
-    except Exception as exc:
-        store.update_job(job_id, status="failed", error=str(exc), progress=_progress(100, "failed", "5m 分钟线更新失败"))
-        return
-    store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "5m 分钟线更新完成"))
-
-
-def _run_minute5_invalid_repair_job(
-    store: JobStore,
-    quality_service,
-    repair_runner,
-    job_id: str,
-    payload: Minute5InvalidRepairRequest,
-) -> None:
-    store.update_job(job_id, status="running", progress=_progress(5, "scanning", "扫描异常 5m 分钟线"))
-    try:
-        before = quality_service.invalid_rows(payload.trade_date, limit=payload.limit)
-        before_items = list(before.get("items") or [])
-        requested = {format_symbol(symbol).split(".")[0] for symbol in (payload.symbols or [])}
-        symbols = []
-        for item in before_items:
-            symbol = format_symbol(str(item.get("symbol") or "")).split(".")[0]
-            if not symbol or (requested and symbol not in requested):
-                continue
-            if symbol not in symbols:
-                symbols.append(symbol)
-
-        if not symbols:
-            result = {
-                "trade_date": payload.trade_date.isoformat(),
-                "mode": payload.mode,
-                "symbols": [],
-                "before": before,
-                "delete": None,
-                "sync": None,
-                "after": before,
-            }
-            store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "没有需要修复的异常分钟线"))
-            return
-
-        delete_result = None
-        if payload.mode == "delete_and_refetch":
-            store.update_job(job_id, status="running", progress=_progress(20, "deleting", f"删除 {len(symbols)} 只异常标的当日分钟线"))
-            delete_result = quality_service.delete_symbol_day_rows(payload.trade_date, symbols)
-
-        def _progress_callback(percent, stage, message, **extra):
-            progress = _progress(25 + int(percent * 0.65), stage, message)
-            progress.update(extra)
-            store.update_job(job_id, status="running", progress=progress)
-
-        sync_result = repair_runner(
-            start=payload.trade_date,
-            end=payload.trade_date,
-            limit=0,
-            symbols=symbols,
-            include_st=True,
-            progress=_progress_callback,
-        )
-        store.update_job(job_id, status="running", progress=_progress(92, "verifying", "复查异常分钟线"))
-        after = quality_service.invalid_rows(payload.trade_date, limit=payload.limit)
-        result = {
-            "trade_date": payload.trade_date.isoformat(),
-            "mode": payload.mode,
-            "symbols": symbols,
-            "before": before,
-            "delete": delete_result,
-            "sync": sync_result,
-            "after": after,
-        }
-    except Exception as exc:
-        store.update_job(job_id, status="failed", error=str(exc), progress=_progress(100, "failed", "异常分钟线修复失败"))
-        return
-    store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "异常分钟线修复完成"))
-
-
 def _run_mootdx_daily_gap_repair_job(
     store: JobStore,
     runner,
@@ -2137,251 +2047,6 @@ def _run_mootdx_daily_gap_verify_job(store: JobStore, runner, job_id: str, paylo
         store.update_job(job_id, status="failed", error=str(exc), progress=_progress(100, "failed", "Baostock 核验失败", processed=0, total=len(items)))
         return
     store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "Baostock 核验完成", processed=len(items), total=len(items)))
-
-
-def _run_minute5_missing_repair_job(
-    store: JobStore,
-    quality_service,
-    repair_runner,
-    job_id: str,
-    payload: Minute5MissingRepairRequest,
-) -> None:
-    store.update_job(job_id, status="running", progress=_progress(5, "scanning", "扫描缺口 5m 分钟线"))
-    try:
-        before = quality_service.missing_symbols(payload.trade_date, limit=payload.limit)
-        before_items = list(before.get("items") or [])
-        requested = {format_symbol(symbol).split(".")[0] for symbol in (payload.symbols or [])}
-        symbols = []
-        for item in before_items:
-            symbol = format_symbol(str(item.get("symbol") or "")).split(".")[0]
-            if not symbol or (requested and symbol not in requested):
-                continue
-            if symbol not in symbols:
-                symbols.append(symbol)
-
-        if not symbols:
-            result = {
-                "trade_date": payload.trade_date.isoformat(),
-                "symbols": [],
-                "before": before,
-                "sync": None,
-                "after": before,
-            }
-            store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "没有需要回补的缺口分钟线"))
-            return
-
-        sync_result = repair_runner(
-            start=payload.trade_date,
-            end=payload.trade_date,
-            limit=0,
-            symbols=symbols,
-            include_st=True,
-            progress=lambda percent, stage, message: store.update_job(
-                job_id,
-                status="running",
-                progress=_progress(10 + int(percent * 0.8), stage, message),
-            ),
-        )
-        store.update_job(job_id, status="running", progress=_progress(92, "verifying", "复查缺口分钟线"))
-        after = quality_service.missing_symbols(payload.trade_date, limit=payload.limit)
-        result = {
-            "trade_date": payload.trade_date.isoformat(),
-            "symbols": symbols,
-            "before": before,
-            "sync": sync_result,
-            "after": after,
-        }
-    except Exception as exc:
-        store.update_job(job_id, status="failed", error=str(exc), progress=_progress(100, "failed", "缺口分钟线回补失败"))
-        return
-    store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "缺口分钟线回补完成"))
-
-
-def _run_data_health_repair_job(
-    store: JobStore,
-    minute5_runner,
-    quote_snapshot_runner,
-    data_status_runner,
-    job_id: str,
-    payload: DataHealthRepairRequest,
-    *,
-    daily_repair_runner=None,
-    quality_snapshot_writer=None,
-    quote_rollup_optimizer=None,
-) -> None:
-    store.update_job(job_id, status="running", progress=_progress(5, "planning", "生成数据健康修复计划"))
-    try:
-        before_status = data_status_runner()
-        plan = build_data_health_repair_plan(before_status)
-        requested = set(payload.action_keys or [])
-        repairs = []
-        skipped = []
-        auto_actions = [
-            action for action in plan["actions"]
-            if action.get("auto_repair")
-            and action.get("key") != "quality_snapshot"
-            and (not requested or action["key"] in requested)
-        ]
-        wants_quality_snapshot = quality_snapshot_writer is not None and bool(auto_actions)
-        total = max(1, len(auto_actions))
-
-        for index, action in enumerate(auto_actions, start=1):
-            key = str(action["key"])
-            base_percent = 10 + int((index - 1) / total * 75)
-            store.update_job(job_id, status="running", progress=_progress(base_percent, key, str(action["title"])))
-            if key == "minute5_sync":
-                trade_date = _parse_optional_date(action.get("trade_date"))
-                if trade_date is None:
-                    skipped.append({"key": key, "reason": "缺少可修复的 5m 交易日"})
-                    continue
-                result = minute5_runner(
-                    trade_date=trade_date,
-                    limit=0,
-                    symbols=action.get("symbols") or None,
-                    include_st=False,
-                    progress=lambda percent, stage, message: store.update_job(
-                        job_id,
-                        status="running",
-                        progress=_progress(min(84, base_percent + int(percent * 0.2)), stage, message),
-                    ),
-                )
-                repairs.append({"key": key, "result": result})
-            elif key == "daily_from_minute5":
-                trade_date = _parse_optional_date(action.get("trade_date"))
-                if trade_date is None or daily_repair_runner is None:
-                    skipped.append({"key": key, "reason": "缺少日线修复器或交易日"})
-                    continue
-                repairs.append({"key": key, "result": daily_repair_runner(trade_date=trade_date)})
-            elif key == "quote_snapshot_sync":
-                result = quote_snapshot_runner(
-                    symbols=None,
-                    limit=0,
-                    include_st=False,
-                    progress=lambda percent, stage, message: store.update_job(
-                        job_id,
-                        status="running",
-                        progress=_progress(min(88, base_percent + int(percent * 0.2)), stage, message),
-                    ),
-                )
-                repairs.append({"key": key, "result": result})
-            elif key == "quote_rollup_optimize":
-                if quote_rollup_optimizer is None:
-                    skipped.append({"key": key, "reason": "缺少快照聚合去重修复器"})
-                    continue
-                repairs.append({"key": key, "result": quote_rollup_optimizer()})
-            else:
-                skipped.append({"key": key, "reason": "未知自动修复动作"})
-
-        after_status = data_status_runner()
-        if wants_quality_snapshot:
-            store.update_job(job_id, status="running", progress=_progress(90, "quality_snapshot", "写入修复后的质量快照"))
-            if quality_snapshot_writer is None:
-                skipped.append({"key": "quality_snapshot", "reason": "缺少质量快照写入器"})
-            else:
-                repairs.append({"key": "quality_snapshot", "result": quality_snapshot_writer(quality=after_status.get("quality"))})
-        result = {
-            "before": before_status,
-            "before_plan": plan,
-            "after": after_status,
-            "after_plan": build_data_health_repair_plan(after_status),
-            "repairs": repairs,
-            "skipped": skipped,
-        }
-    except Exception as exc:
-        store.update_job(job_id, status="failed", error=str(exc), progress=_progress(100, "failed", "数据健康修复失败"))
-        return
-    store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "数据健康修复完成"))
-
-
-def _run_daily_maintenance_job(
-    store: JobStore,
-    minute5_runner,
-    data_status_runner,
-    tail_live_runner,
-    signal_repository,
-    job_id: str,
-    payload: DailyMaintenanceRequest,
-    *,
-    daily_repair_runner=None,
-    index_daily_sync_runner=None,
-    quality_snapshot_writer=None,
-) -> None:
-    store.update_job(job_id, status="running", progress=_progress(5, "checking", "检查 ClickHouse 数据状态"))
-    try:
-        before_status = data_status_runner()
-        trade_date = payload.trade_date or _resolve_trade_date(before_status)
-        store.update_job(job_id, status="running", progress=_progress(20, "minute5_sync", f"补齐 {trade_date.isoformat()} 5m 分钟线"))
-        sync_result = minute5_runner(
-            trade_date=trade_date,
-            limit=0,
-            symbols=None,
-            include_st=False,
-            progress=lambda percent, stage, message: store.update_job(
-                job_id,
-                status="running",
-                progress=_progress(20 + int(percent * 0.5), stage, message),
-            ),
-        )
-        retry_result = None
-        retry_symbols = list(sync_result.get("no_data_symbols") or [])
-        if payload.retry_no_data and retry_symbols:
-            store.update_job(job_id, status="running", progress=_progress(75, "retry", f"重试 {len(retry_symbols)} 个缺失标的"))
-            retry_result = minute5_runner(
-                trade_date=trade_date,
-                limit=0,
-                symbols=retry_symbols,
-                include_st=False,
-                progress=lambda percent, stage, message: store.update_job(
-                    job_id,
-                    status="running",
-                    progress=_progress(75 + int(percent * 0.1), stage, message),
-                ),
-            )
-        daily_repair = None
-        if daily_repair_runner is not None:
-            store.update_job(job_id, status="running", progress=_progress(84, "daily_repair", "用 5m 分钟线修复日线"))
-            daily_repair = daily_repair_runner(trade_date=trade_date)
-        index_daily = None
-        if _should_run_index_daily_sync(index_daily_sync_runner, before_status):
-            start = trade_date - timedelta(days=6)
-            store.update_job(job_id, status="running", progress=_progress(86, "index_daily", "补齐指数日线"))
-            index_daily = index_daily_sync_runner(start=start, end=trade_date)
-        after_status = data_status_runner()
-        health_snapshot = None
-        if _should_write_quality_snapshot(quality_snapshot_writer, after_status):
-            store.update_job(job_id, status="running", progress=_progress(88, "quality_snapshot", "写入数据质量快照"))
-            health_snapshot = quality_snapshot_writer(quality=after_status.get("quality"))
-        strategy_review = None
-        if payload.run_strategy_review:
-            store.update_job(job_id, status="running", progress=_progress(90, "strategy_review", "复核尾盘策略链路"))
-            strategy_review = _run_strategy_review(
-                tail_live_runner=tail_live_runner,
-                signal_repository=signal_repository,
-                job_id=job_id,
-                trade_date=trade_date,
-                payload=payload,
-                progress=lambda percent, stage, message: store.update_job(
-                    job_id,
-                    status="running",
-                    progress=_progress(min(99, 90 + int(percent * 0.09)), stage, message),
-                ),
-            )
-        result = {
-            "trade_date": trade_date.isoformat(),
-            "before_status": before_status,
-            "sync": sync_result,
-            "retry": retry_result,
-            "daily_repair": daily_repair,
-            "index_daily": index_daily,
-            "health_snapshot": health_snapshot,
-            "after_status": after_status,
-            "verification": _maintenance_verification(after_status),
-            "strategy_review": strategy_review,
-        }
-    except Exception as exc:
-        store.update_job(job_id, status="failed", error=str(exc), progress=_progress(100, "failed", "日常维护失败"))
-        return
-    store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "日常维护完成"))
 
 
 def _run_clickhouse_dataset_build_job(

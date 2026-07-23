@@ -528,36 +528,6 @@
           {{ dataStatus?.quality?.status ?? '-' }}
         </el-tag>
       </div>
-      <div v-if="minute5Job" class="sync-progress">
-        <div class="sync-progress-header">
-          <span>5分钟线任务：{{ minute5Job.progress.message || minute5Job.status }}</span>
-          <el-tag :type="jobStatusType(minute5Job.status)" effect="plain">{{ minute5Job.status }}</el-tag>
-        </div>
-        <el-progress
-          :percentage="minute5Job.progress.percent"
-          :status="minute5Job.status === 'failed' ? 'exception' : minute5Job.status === 'success' ? 'success' : undefined"
-        />
-      </div>
-      <div v-if="maintenanceJob" class="sync-progress">
-        <div class="sync-progress-header">
-          <span>日常维护：{{ maintenanceJob.progress.message || maintenanceJob.status }}</span>
-          <el-tag :type="jobStatusType(maintenanceJob.status)" effect="plain">{{ maintenanceJob.status }}</el-tag>
-        </div>
-        <el-progress
-          :percentage="maintenanceJob.progress.percent"
-          :status="maintenanceJob.status === 'failed' ? 'exception' : maintenanceJob.status === 'success' ? 'success' : undefined"
-        />
-      </div>
-      <div v-if="healthRepairJob" class="sync-progress">
-        <div class="sync-progress-header">
-          <span>健康修复：{{ healthRepairJob.progress.message || healthRepairJob.status }}</span>
-          <el-tag :type="jobStatusType(healthRepairJob.status)" effect="plain">{{ healthRepairJob.status }}</el-tag>
-        </div>
-        <el-progress
-          :percentage="healthRepairJob.progress.percent"
-          :status="healthRepairJob.status === 'failed' ? 'exception' : healthRepairJob.status === 'success' ? 'success' : undefined"
-        />
-      </div>
       <el-descriptions :column="2" border>
         <el-descriptions-item :label="databaseLocationLabel">
           <span class="mono-text">{{ databaseLocation }}</span>
@@ -690,7 +660,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api, type DataHealthRepairPlan, type DataOpsTaskStatus, type DataQualityCalendarCell, type DataQualityCalendarDateRow, type DataQualityCalendarResponse, type DataReliabilityReport, type DataStatusResponse, type JobRecord, type JobStatus, type TailMlAuditResponse } from '../api/client'
+import { api, type DataHealthRepairPlan, type DataOpsTaskStatus, type DataQualityCalendarCell, type DataQualityCalendarDateRow, type DataQualityCalendarResponse, type DataReliabilityReport, type DataStatusResponse, type TailMlAuditResponse } from '../api/client'
 
 const dataStatus = ref<DataStatusResponse | null>(null)
 const loading = ref(false)
@@ -698,9 +668,6 @@ const syncingMinute5 = ref(false)
 const maintaining = ref(false)
 const repairingHealth = ref(false)
 const repairPlanLoading = ref(false)
-const minute5Job = ref<JobRecord | null>(null)
-const maintenanceJob = ref<JobRecord | null>(null)
-const healthRepairJob = ref<JobRecord | null>(null)
 const dataOpsTasks = ref<DataOpsTaskStatus[]>([])
 const expandedDataOpsTaskKeys = ref<string[]>([])
 const dataOpsTaskChanging = ref<string | null>(null)
@@ -848,20 +815,8 @@ const assetRows = computed(() => {
   ]
 })
 const operationRows = computed(() => [
-  {
-    key: 'maintenance',
-    title: '日常维护',
-    status: maintenanceJob.value?.status ?? (maintaining.value ? 'running' : 'idle'),
-    type: jobStatusType(maintenanceJob.value?.status ?? (maintaining.value ? 'running' : 'pending')),
-    detail: maintenanceJob.value?.progress.message || '补数据、质量检查、可选策略复核'
-  },
-  {
-    key: 'minute5',
-    title: '5分钟线更新',
-    status: minute5Job.value?.status ?? (syncingMinute5.value ? 'running' : 'idle'),
-    type: jobStatusType(minute5Job.value?.status ?? (syncingMinute5.value ? 'running' : 'pending')),
-    detail: minute5Job.value?.progress.message || `目标日期 ${minute5TradeDate.value}`
-  },
+  operationRow('post_close_maintenance', '日常维护', '补数据、质量检查、可选策略复核'),
+  operationRow('minute5_intraday_sync', '5分钟线更新', `目标日期 ${minute5TradeDate.value}`),
 ])
 const dataOpsTaskRows = computed(() => dataOpsTasks.value)
 const consumerReadinessRows = computed(() => {
@@ -1207,12 +1162,9 @@ async function repairDataHealth() {
   repairingHealth.value = true
   try {
     const actionKeys = repairPlan.value?.actions.filter((action) => action.auto_repair).map((action) => action.key) ?? []
-    const response = await api.repairDataHealth({ action_keys: actionKeys })
-    const completed = await pollHealthRepairJob(response.job_id)
-    if (completed) {
-      ElMessage.success('数据健康修复完成')
-      await loadData()
-    }
+    await api.runDataOpsTaskOnce('data_health_repair', { action_keys: actionKeys })
+    ElMessage.success('已提交 runner 数据健康修复请求')
+    await refreshOperationalStatus()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '数据健康修复失败')
   } finally {
@@ -1238,59 +1190,14 @@ async function repairDatasetHealth(row: NonNullable<DataStatusResponse['datasets
 
   repairingHealth.value = true
   try {
-    const response = await api.repairDataHealth({ action_keys: actionableKeys })
-    const completed = await pollHealthRepairJob(response.job_id)
-    if (completed) {
-      ElMessage.success(`${row.name} 修复完成`)
-      await loadData()
-    }
+    await api.runDataOpsTaskOnce('data_health_repair', { action_keys: actionableKeys })
+    ElMessage.success(`已提交 runner ${row.name} 修复请求`)
+    await refreshOperationalStatus()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : `${row.name} 修复失败`)
   } finally {
     repairingHealth.value = false
   }
-}
-
-async function pollMinute5Job(jobId: string) {
-  for (let attempt = 0; attempt < 7200; attempt += 1) {
-    minute5Job.value = await api.getJob(jobId)
-    if (minute5Job.value.status === 'success') return true
-    if (minute5Job.value.status === 'failed') {
-      ElMessage.error(minute5Job.value.error ?? '5分钟线更新失败')
-      return false
-    }
-    await sleep(1000)
-  }
-  ElMessage.warning('5分钟线更新仍在运行，请稍后刷新任务状态')
-  return false
-}
-
-async function pollMaintenanceJob(jobId: string) {
-  for (let attempt = 0; attempt < 7200; attempt += 1) {
-    maintenanceJob.value = await api.getJob(jobId)
-    if (maintenanceJob.value.status === 'success') return true
-    if (maintenanceJob.value.status === 'failed') {
-      ElMessage.error(maintenanceJob.value.error ?? '日常维护失败')
-      return false
-    }
-    await sleep(1000)
-  }
-  ElMessage.warning('日常维护仍在运行，请稍后刷新任务状态')
-  return false
-}
-
-async function pollHealthRepairJob(jobId: string) {
-  for (let attempt = 0; attempt < 7200; attempt += 1) {
-    healthRepairJob.value = await api.getJob(jobId)
-    if (healthRepairJob.value.status === 'success') return true
-    if (healthRepairJob.value.status === 'failed') {
-      ElMessage.error(healthRepairJob.value.error ?? '数据健康修复失败')
-      return false
-    }
-    await sleep(1000)
-  }
-  ElMessage.warning('数据健康修复仍在运行，请稍后刷新任务状态')
-  return false
 }
 
 function todayLabel() {
@@ -1306,13 +1213,6 @@ function defaultQualityCalendarRange(): [string, string] {
 
 function formatDateInput(value: Date): string {
   return value.toLocaleDateString('en-CA')
-}
-
-function jobStatusType(status: JobStatus) {
-  if (status === 'success') return 'success'
-  if (status === 'failed') return 'danger'
-  if (status === 'running') return 'warning'
-  return 'info'
 }
 
 function qualityTagType(status?: string) {
@@ -1548,8 +1448,15 @@ function datasetActionableRepairKeys(row: NonNullable<DataStatusResponse['datase
     .map((action) => action.key)
 }
 
-function sleep(ms: number) {
-  return new Promise((resolve) => window.setTimeout(resolve, ms))
+function operationRow(taskKey: string, title: string, fallbackDetail: string) {
+  const task = dataOpsTasks.value.find((item) => item.task_key === taskKey)
+  return {
+    key: taskKey,
+    title,
+    status: task?.status ?? 'idle',
+    type: dataOpsTaskTagType(task?.status),
+    detail: task?.progress_message || fallbackDetail
+  }
 }
 
 function startAutoRefresh() {

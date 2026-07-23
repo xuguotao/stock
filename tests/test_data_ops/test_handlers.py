@@ -5,6 +5,8 @@ from datetime import date
 import pytest
 
 from src.data_ops.handlers import build_default_handlers
+from src.data_ops.models import default_task_configs
+from src.data_ops.runner import TASK_GROUPS
 
 
 def test_handlers_call_injected_runners_without_web_dependencies() -> None:
@@ -41,6 +43,58 @@ def test_handlers_call_injected_runners_without_web_dependencies() -> None:
         "daily",
         "index",
     ]
+
+
+def test_manual_repair_handlers_dispatch_persisted_overrides() -> None:
+    calls: list[tuple[str, object]] = []
+
+    class QualityService:
+        def invalid_rows(self, trade_date, limit):
+            calls.append(("invalid-before", trade_date))
+            return {"items": [{"symbol": "000001.SZ"}]}
+
+        def missing_symbols(self, trade_date, limit):
+            calls.append(("missing-before", trade_date))
+            return {"items": [{"symbol": "000002.SZ"}]}
+
+        def delete_symbol_day_rows(self, trade_date, symbols):
+            calls.append(("delete", symbols))
+            return {"deleted_symbols": symbols}
+
+    statuses = [
+        {"quality": {"status": "warning", "issues": [], "daily": {"missing_symbols": 0}, "minute5": {"missing_symbols": 0}, "quote_snapshots": {"status": "ok", "issues": []}, "scheduled_checks": {"completeness_30d": {"affected_symbols": 0}}}},
+        {"quality": {"status": "ok", "issues": [], "daily": {"missing_symbols": 0}, "minute5": {"missing_symbols": 0}, "quote_snapshots": {"status": "ok", "issues": []}, "scheduled_checks": {"completeness_30d": {"affected_symbols": 0}}}},
+    ]
+    handlers = build_default_handlers(
+        minute5_quality_service=QualityService(),
+        minute5_quality_repair_runner=lambda **kwargs: calls.append(("quality-sync", kwargs["symbols"])) or {"rows": 1},
+        minute5_runner=lambda **kwargs: calls.append(("health-minute5", kwargs["trade_date"])) or {"rows": 1},
+        quote_snapshot_runner=lambda **kwargs: {"rows": 1},
+        data_status_runner=lambda: statuses.pop(0),
+        quality_snapshot_writer=lambda **kwargs: {"rows": 1},
+        daily_repair_runner=lambda **kwargs: {"rows": 1},
+        quote_rollup_runner=lambda: {"rows": 1},
+    )
+
+    quality_result = handlers["minute5_quality_repair"]({
+        "repair_kind": "invalid", "trade_date": "2026-07-08", "mode": "delete_and_refetch", "limit": 1000,
+    })
+    health_result = handlers["data_health_repair"]({"action_keys": []})
+
+    assert quality_result["symbols"] == ["000001"]
+    assert ("delete", ["000001"]) in calls
+    assert ("quality-sync", ["000001"]) in calls
+    assert health_result["after_plan"]["status"] == "ok"
+
+
+def test_manual_repair_tasks_are_disabled_runner_only_defaults() -> None:
+    configs = {config.task_key: config for config in default_task_configs()}
+
+    assert configs["minute5_quality_repair"].enabled is False
+    assert configs["minute5_quality_repair"].schedule_kind == "manual"
+    assert configs["data_health_repair"].enabled is False
+    assert configs["data_health_repair"].schedule_kind == "manual"
+    assert {"minute5_quality_repair", "data_health_repair"} <= TASK_GROUPS["maintenance"]
 
 
 def test_handler_exceptions_are_not_swallowed() -> None:

@@ -39,6 +39,8 @@ def test_data_center_page_uses_persisted_runner_tasks_instead_of_web_monitors() 
     assert "runDataOpsTaskOnce('post_close_maintenance')" in source
     assert "api.syncMinute5" not in source
     assert "api.runDailyMaintenance" not in source
+    assert "syncMinute5(payload" not in client
+    assert "runDailyMaintenance(payload" not in client
 
 
 def test_data_center_page_refreshes_persisted_task_status_only() -> None:
@@ -202,9 +204,10 @@ def test_data_center_page_exposes_health_repair_plan_actions() -> None:
     assert "告警修复计划" in source
     assert "自动修复可处理项" in source
     assert "repairDataHealth" in source
-    assert "pollHealthRepairJob" in source
+    assert "runDataOpsTaskOnce('data_health_repair'" in source
+    assert "pollHealthRepairJob" not in source
     assert "getDataHealthRepairPlan" in client
-    assert "repairDataHealth" in client
+    assert "repairDataHealth(payload" not in client
 
 
 def test_data_center_health_matrix_prioritizes_source_completeness_and_repair() -> None:
@@ -325,6 +328,19 @@ def test_minute5_quality_inspector_lives_on_dedicated_page() -> None:
     assert "getMinute5QualitySample" in client
     assert "getMinute5QualitySymbolBars" in client
     assert "/api/data/minute5-quality/summary" in client
+
+
+def test_minute5_quality_repairs_use_persisted_runner_tasks() -> None:
+    page = Path("frontend/src/pages/Minute5Quality.vue").read_text(encoding="utf-8")
+    client = Path("frontend/src/api/client.ts").read_text(encoding="utf-8")
+
+    assert "runDataOpsTaskOnce('minute5_quality_repair'" in page
+    assert "repairMinute5InvalidRows" not in page
+    assert "repairMinute5MissingRows" not in page
+    assert "pollInvalidRepairJob" not in page
+    assert "pollMissingRepairJob" not in page
+    assert "repairMinute5InvalidRows(payload" not in client
+    assert "repairMinute5MissingRows(payload" not in client
 
 
 def test_data_center_page_shows_quality_calendar_between_health_and_tasks() -> None:

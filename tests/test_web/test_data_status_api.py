@@ -222,146 +222,48 @@ def test_data_reliability_api_returns_dashboard_report(tmp_path) -> None:
     assert minute5["coverage"] == "1 / 2（50.00%）"
 
 
-def test_data_health_repair_api_runs_inline_auto_repairs(tmp_path) -> None:
-    before_status = {
-        "quality": {
-            "status": "warning",
-            "issues": [
-                "daily_kline_missing_1_symbols",
-                "minute5_kline_missing_1_symbols",
-                "stock_quote_snapshots_missing_1_symbols",
-            ],
-            "daily": {
-                "latest_date": "2026-06-12",
-                "missing_symbols": 1,
-                "missing_samples": [{"symbol": "000001.SZ", "name": "平安银行"}],
-            },
-            "minute5": {
-                "latest_datetime": "2026-06-12 14:55:00",
-                "missing_symbols": 1,
-                "missing_samples": [{"symbol": "000001.SZ", "name": "平安银行"}],
-            },
-            "quote_snapshots": {"status": "warning", "issues": ["stock_quote_snapshots_missing_1_symbols"]},
-            "scheduled_checks": {"completeness_30d": {"affected_symbols": 0}},
-        }
-    }
-    after_status = {
-        "quality": {
-            "status": "ok",
-            "issues": [],
-            "daily": {"latest_date": "2026-06-12", "missing_symbols": 0},
-            "minute5": {"latest_datetime": "2026-06-12 14:55:00", "missing_symbols": 0},
-            "quote_snapshots": {"status": "ok", "issues": []},
-            "scheduled_checks": {"completeness_30d": {"affected_symbols": 0}},
-        }
-    }
-    statuses = [before_status, after_status]
-    calls = []
+def test_data_health_repair_api_queues_runner_task_without_web_job(tmp_path) -> None:
+    from src.data_ops.models import DataOpsTaskConfig
 
-    def fake_status():
-        return statuses.pop(0) if statuses else after_status
+    class Repository:
+        def list_task_configs(self):
+            return [DataOpsTaskConfig("data_health_repair", False, "manual")]
 
-    def fake_minute5(trade_date, limit, symbols=None, include_st=False, progress=None):
-        calls.append(("minute5", trade_date.isoformat(), symbols))
-        return {"success": 1}
-
-    def fake_daily_repair(trade_date):
-        calls.append(("daily", trade_date.isoformat()))
-        return {"inserted_rows": 1}
-
-    def fake_quote_snapshot(**kwargs):
-        calls.append(("quote", kwargs["symbols"], kwargs["limit"]))
-        return {"inserted_rows": 1}
-
-    def fake_quality_snapshot(quality):
-        calls.append(("snapshot", quality["status"]))
-        return {"inserted_rows": 4}
-
-    app = create_app(
-        db_path=tmp_path / "jobs.json",
-                run_jobs_inline=True,
-        data_status_runner=fake_status,
-        minute5_sync_runner=fake_minute5,
-        quote_snapshot_sync_runner=fake_quote_snapshot,
-        daily_repair_runner=fake_daily_repair,
-        quality_snapshot_writer=fake_quality_snapshot,
-    )
-    client = TestClient(app)
-
-    response = client.post("/api/data/health-repair", json={})
-    job = client.get(f"/api/jobs/{response.json()['job_id']}").json()
-
-    assert response.status_code == 200
-    assert job["status"] == "success"
-    assert calls == [
-        ("minute5", "2026-06-12", ["000001.SZ"]),
-        ("daily", "2026-06-12"),
-        ("quote", None, 0),
-        ("snapshot", "ok"),
-    ]
-    assert job["result"]["after_plan"]["status"] == "ok"
-
-
-def test_data_health_repair_api_runs_quote_rollup_optimizer(tmp_path) -> None:
-    before_status = {
-        "quality": {
-            "status": "warning",
-            "issues": ["stock_quote_snapshots_1m_duplicate_10_extra_rows"],
-            "daily": {"missing_symbols": 0},
-            "minute5": {"missing_symbols": 0},
-            "quote_snapshots": {
-                "status": "warning",
-                "issues": ["stock_quote_snapshots_1m_duplicate_10_extra_rows"],
-                "raw": {"status": "ok", "issues": []},
-                "rollups": {
-                    "1m": {
-                        "status": "warning",
-                        "issues": ["stock_quote_snapshots_1m_duplicate_10_extra_rows"],
-                    },
-                    "5m": {"status": "ok", "issues": []},
-                },
-            },
-            "scheduled_checks": {"completeness_30d": {"affected_symbols": 0}},
-        }
-    }
-    after_status = {
-        "quality": {
-            "status": "ok",
-            "issues": [],
-            "daily": {"missing_symbols": 0},
-            "minute5": {"missing_symbols": 0},
-            "quote_snapshots": {"status": "ok", "issues": []},
-            "scheduled_checks": {"completeness_30d": {"affected_symbols": 0}},
-        }
-    }
-    statuses = [before_status, after_status]
-    calls = []
-
-    def fake_status():
-        return statuses.pop(0) if statuses else after_status
-
-    def fake_rollup_optimizer():
-        calls.append("optimize")
-        return {"tables": ["stock_quote_snapshots_1m", "stock_quote_snapshots_5m"]}
+        def request_manual_run(self, task_key, *, manual_override=None, now=None):
+            assert task_key == "data_health_repair"
+            assert manual_override == {"action_keys": ["minute5_sync"]}
+            return "health-request-1"
 
     app = create_app(
         db_path=tmp_path / "jobs.json",
         run_jobs_inline=True,
-        data_status_runner=fake_status,
-        quote_rollup_optimizer=fake_rollup_optimizer,
-        quality_snapshot_writer=None,
+        data_ops_repository=Repository(),
+        minute5_sync_runner=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("web must not run repair")),
+        quote_snapshot_sync_runner=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("web must not run repair")),
     )
     client = TestClient(app)
 
-    response = client.post("/api/data/health-repair", json={})
-    job = client.get(f"/api/jobs/{response.json()['job_id']}").json()
+    response = client.post("/api/data/health-repair", json={"action_keys": ["minute5_sync"]})
 
     assert response.status_code == 200
-    assert job["status"] == "success"
-    assert calls == ["optimize"]
-    assert job["result"]["repairs"] == [
-        {"key": "quote_rollup_optimize", "result": {"tables": ["stock_quote_snapshots_1m", "stock_quote_snapshots_5m"]}}
-    ]
+    assert response.json() == {"task_key": "data_health_repair", "manual_trigger": True, "request_id": "health-request-1"}
+    assert client.get("/api/jobs").json()["items"] == []
+
+
+def test_data_health_repair_rejects_unknown_fields(tmp_path) -> None:
+    client = TestClient(create_app(db_path=tmp_path / "jobs.json"))
+
+    response = client.post("/api/data/health-repair", json={"unknown": True})
+
+    assert response.status_code == 422
+
+
+def test_data_health_repair_rejects_unsupported_action_keys(tmp_path) -> None:
+    client = TestClient(create_app(db_path=tmp_path / "jobs.json"))
+
+    response = client.post("/api/data/health-repair", json={"action_keys": ["drop_everything"]})
+
+    assert response.status_code == 422
 
 
 def test_daily_maintenance_compatibility_route_is_deprecated(tmp_path) -> None:

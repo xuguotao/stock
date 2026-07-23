@@ -174,6 +174,32 @@ def test_data_ops_run_once_rejects_uncontracted_override() -> None:
     assert repo.manual_runs == []
 
 
+def test_data_ops_manual_request_contract_rejects_unknown_fields() -> None:
+    repo = FakeDataOpsRepository()
+    repo.configs["minute5_intraday_sync"] = DataOpsTaskConfig(
+        task_key="minute5_intraday_sync", enabled=True, schedule_kind="market_interval", schedule_config={"interval_seconds": 60},
+    )
+    repo.configs["quote_snapshot_capture"] = DataOpsTaskConfig(
+        task_key="quote_snapshot_capture", enabled=True, schedule_kind="market_interval", schedule_config={"interval_seconds": 10},
+    )
+    client = TestClient(_app(repo))
+
+    unexpected_request_field = client.post("/api/data/ops-tasks/minute5_intraday_sync/run-once", json={
+        "manual_override": {}, "unexpected": True,
+    })
+    unexpected_minute5_override = client.post("/api/data/ops-tasks/minute5_intraday_sync/run-once", json={
+        "manual_override": {"trade_date": "2026-07-22", "unexpected": True},
+    })
+    unexpected_quote_override = client.post("/api/data/ops-tasks/quote_snapshot_capture/run-once", json={
+        "manual_override": {"unexpected": True},
+    })
+
+    assert unexpected_request_field.status_code == 422
+    assert unexpected_minute5_override.status_code == 422
+    assert unexpected_quote_override.status_code == 422
+    assert repo.manual_runs == []
+
+
 def test_legacy_minute5_route_queues_runner_task_without_web_job(tmp_path) -> None:
     repo = FakeDataOpsRepository()
     repo.configs["minute5_intraday_sync"] = DataOpsTaskConfig(

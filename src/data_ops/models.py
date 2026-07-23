@@ -10,6 +10,7 @@ from typing import Any
 from src.data_ops.mootdx_tasks import MOOTDX_TASK_DEFINITIONS
 
 VALID_TASK_STATUSES = {"disabled", "idle", "queued", "running", "success", "failed", "stale", "skipped"}
+VALID_MANUAL_REQUEST_STATUSES = {"pending", "running", "success", "failed"}
 RETIRED_TASK_KEYS = {"xdxr_sync"}
 MANUAL_OVERRIDE_KEY = "manual_override"
 
@@ -38,7 +39,14 @@ def manual_override_for_task(task_key: str, schedule_config: dict[str, Any]) -> 
         return {}
     if not isinstance(override, dict):
         raise ValueError(f"{task_key} manual_override must be an object")
-    return dict(override)
+    return canonicalize_manual_override(override)
+
+
+def canonicalize_manual_override(value: dict[str, Any]) -> dict[str, Any]:
+    """Return a JSON-safe deep copy suitable for durable manual-request audit."""
+    if not isinstance(value, dict):
+        raise ValueError("manual_override must be an object")
+    return parse_schedule_config(serialize_schedule_config(value))
 
 
 def scheduled_config_without_manual_override(schedule_config: dict[str, Any]) -> dict[str, Any]:
@@ -55,6 +63,8 @@ class DataOpsTaskConfig:
     stale_after_seconds: int = 300
     manual_trigger: bool = False
     manual_triggered_at: datetime | None = None
+    manual_request_id: str | None = None
+    request_version: int = 0
     updated_at: datetime | None = None
 
     @property
@@ -72,9 +82,30 @@ class DataOpsTaskRun:
     duration_seconds: float = 0.0
     result: dict[str, Any] | None = None
     error: str = ""
+    manual_request_id: str | None = None
+    request_params: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _validate_status(self.status)
+
+
+@dataclass(frozen=True)
+class DataOpsManualRequest:
+    request_id: str
+    task_key: str
+    params: dict[str, Any]
+    requested_at: datetime
+    status: str
+    claimed_by: str | None = None
+    claimed_at: datetime | None = None
+    run_id: str | None = None
+    consumed_at: datetime | None = None
+    error: str = ""
+    request_version: int = 0
+
+    def __post_init__(self) -> None:
+        if self.status not in VALID_MANUAL_REQUEST_STATUSES:
+            raise ValueError(f"invalid manual request status: {self.status}")
 
 
 @dataclass(frozen=True)
@@ -171,6 +202,22 @@ def default_task_configs() -> list[DataOpsTaskConfig]:
             schedule_kind="manual",
             schedule_config={},
             max_runtime_seconds=3600,
+            stale_after_seconds=900,
+        ),
+        DataOpsTaskConfig(
+            task_key="minute5_quality_repair",
+            enabled=False,
+            schedule_kind="manual",
+            schedule_config={},
+            max_runtime_seconds=3600,
+            stale_after_seconds=900,
+        ),
+        DataOpsTaskConfig(
+            task_key="data_health_repair",
+            enabled=False,
+            schedule_kind="manual",
+            schedule_config={},
+            max_runtime_seconds=7200,
             stale_after_seconds=900,
         ),
         DataOpsTaskConfig(

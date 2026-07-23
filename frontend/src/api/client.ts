@@ -295,10 +295,6 @@ export interface DataHealthRepairPlan {
   actions: DataHealthRepairAction[]
 }
 
-export interface DataHealthRepairPayload {
-  action_keys?: string[] | null
-}
-
 export interface DataReliabilityRow {
   key: string
   name: string
@@ -480,19 +476,6 @@ export interface Minute5QualityBackfillPlan {
   items: Minute5QualityBackfillPlanItem[]
 }
 
-export interface Minute5InvalidRepairPayload {
-  trade_date: string
-  symbols?: string[] | null
-  mode?: 'refetch' | 'delete_and_refetch'
-  limit?: number
-}
-
-export interface Minute5MissingRepairPayload {
-  trade_date: string
-  symbols?: string[] | null
-  limit?: number
-}
-
 export interface TailMlAuditResponse {
   status: string
   as_of: string
@@ -604,13 +587,6 @@ export interface TailMlTrainPayload {
   validation_days?: number
   top_n?: number
   symbols?: string[]
-}
-
-export interface Minute5SyncPayload {
-  trade_date: string
-  limit?: number
-  symbols?: string[] | null
-  include_st?: boolean
 }
 
 export interface Minute5MonitorPayload {
@@ -936,14 +912,6 @@ export interface ResearchAdjustmentRefreshAuditDetail extends ResearchAdjustment
     input_watermark: string | null
     input_ingest_seq: number | null
   } | null
-}
-
-export interface DailyMaintenancePayload {
-  trade_date?: string | null
-  retry_no_data?: boolean
-  run_strategy_review?: boolean
-  strategy_limit?: number
-  strategy_top_n?: number
 }
 
 export interface BuildClickHouseDatasetPayload {
@@ -1489,12 +1457,6 @@ export const api = {
       body: JSON.stringify(payload)
     })
   },
-  syncMinute5(payload: Minute5SyncPayload) {
-    return request<BacktestSubmitResponse>('/api/data/sync-minute5', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
-  },
   getDataOpsTasks() {
     return request<DataOpsTasksResponse>('/api/data/ops-tasks')
   },
@@ -1563,7 +1525,7 @@ export const api = {
     })
   },
   runDataOpsTaskOnce(taskKey: string, manualOverride: Record<string, unknown> = {}) {
-    return request<{ task_key: string; manual_trigger: boolean }>(`/api/data/ops-tasks/${encodeURIComponent(taskKey)}/run-once`, {
+    return request<{ task_key: string; manual_trigger: boolean; request_id?: string }>(`/api/data/ops-tasks/${encodeURIComponent(taskKey)}/run-once`, {
       method: 'POST',
       body: JSON.stringify({ manual_override: manualOverride })
     })
@@ -1627,30 +1589,6 @@ export const api = {
     const search = new URLSearchParams({ start: params.start, end: params.end })
     if (params.limit) search.set('limit', String(params.limit))
     return request<Minute5QualityBackfillPlan>(`/api/data/minute5-quality/backfill-plan?${search.toString()}`)
-  },
-  repairMinute5InvalidRows(payload: Minute5InvalidRepairPayload) {
-    return request<BacktestSubmitResponse>('/api/data/minute5-quality/repair-invalid', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
-  },
-  repairMinute5MissingRows(payload: Minute5MissingRepairPayload) {
-    return request<BacktestSubmitResponse>('/api/data/minute5-quality/repair-missing', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
-  },
-  repairDataHealth(payload: DataHealthRepairPayload = {}) {
-    return request<BacktestSubmitResponse>('/api/data/health-repair', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
-  },
-  runDailyMaintenance(payload: DailyMaintenancePayload = {}) {
-    return request<BacktestSubmitResponse>('/api/data/daily-maintenance', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
   },
   buildClickHouseDataset(payload: BuildClickHouseDatasetPayload) {
     return request<BacktestSubmitResponse>('/api/datasets/build-clickhouse', {

@@ -27,6 +27,8 @@ def test_default_task_configs_cover_first_runner_tasks() -> None:
         "quality_snapshot",
         "stock_readiness_snapshot",
         "stock_readiness_repair",
+        "minute5_quality_repair",
+        "data_health_repair",
         "research_adjustment_refresh",
         "mootdx_stock_catalog_sync",
         "mootdx_daily_kline_sync",
@@ -34,7 +36,11 @@ def test_default_task_configs_cover_first_runner_tasks() -> None:
         "mootdx_xdxr_sync",
         "stock_universe_profile_refresh",
     ]
-    assert all(config.enabled for config in configs if config.task_key != "stock_readiness_repair")
+    assert all(
+        config.enabled
+        for config in configs
+        if config.task_key not in {"stock_readiness_repair", "minute5_quality_repair", "data_health_repair"}
+    )
     assert next(config for config in configs if config.task_key == "stock_readiness_repair").enabled is False
     quote_snapshot = next(config for config in configs if config.task_key == "quote_snapshot_capture")
     assert quote_snapshot.schedule_config["chunk_size"] == 500
