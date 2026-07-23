@@ -558,62 +558,6 @@
           :status="healthRepairJob.status === 'failed' ? 'exception' : healthRepairJob.status === 'success' ? 'success' : undefined"
         />
       </div>
-      <div class="sync-progress">
-        <div class="sync-progress-header">
-          <span>分钟线持续更新：{{ minute5MonitorText }}</span>
-          <el-tag :type="minute5Monitor?.running ? 'success' : 'info'" effect="plain">
-            {{ minute5Monitor?.running ? 'running' : 'stopped' }}
-          </el-tag>
-        </div>
-        <div class="monitor-meta">
-          <span>{{ minute5MonitorModeText }}</span>
-          <span>{{ minute5MonitorSessionText }}</span>
-          <span>最近完成：{{ minute5Monitor?.last_finished_at ?? '-' }}</span>
-          <span>下次检查：{{ minute5Monitor?.next_run_at ?? '-' }}</span>
-        </div>
-        <el-progress
-          :percentage="minute5Monitor?.last_progress?.percent ?? 0"
-          :status="minute5Monitor?.last_error ? 'exception' : minute5Monitor?.running ? undefined : 'success'"
-        />
-      </div>
-      <div class="sync-progress">
-        <div class="sync-progress-header">
-          <span>行情快照采集：{{ quoteSnapshotMonitorText }}</span>
-          <el-tag :type="quoteSnapshotMonitor?.running ? 'success' : 'info'" effect="plain">
-            {{ quoteSnapshotMonitor?.running ? 'running' : 'stopped' }}
-          </el-tag>
-        </div>
-        <div class="monitor-meta">
-          <span>{{ quoteSnapshotMonitorModeText }}</span>
-          <span>{{ quoteSnapshotMonitorSessionText }}</span>
-          <span>{{ quoteSnapshotMonitorCadenceText }}</span>
-          <span>{{ quoteSnapshotMonitorTimingText }}</span>
-          <span>最近完成：{{ quoteSnapshotMonitor?.last_finished_at ?? '-' }}</span>
-          <span>下次采集：{{ quoteSnapshotMonitor?.next_run_at ?? '-' }}</span>
-        </div>
-        <el-progress
-          :percentage="quoteSnapshotMonitor?.last_progress?.percent ?? 0"
-          :status="quoteSnapshotMonitor?.last_error ? 'exception' : quoteSnapshotMonitor?.running ? undefined : 'success'"
-        />
-      </div>
-      <div class="sync-progress">
-        <div class="sync-progress-header">
-          <span>自动数据运维：{{ dataOpsSchedulerText }}</span>
-          <el-tag :type="dataOpsScheduler?.running ? 'success' : 'info'" effect="plain">
-            {{ dataOpsScheduler?.running ? 'running' : 'stopped' }}
-          </el-tag>
-        </div>
-        <div class="monitor-meta">
-          <span>阶段：{{ dataOpsScheduler?.phase ?? '-' }}</span>
-          <span>日终维护：{{ dataOpsScheduler?.tasks.post_close_maintenance.enabled ? '启用' : '未启用' }}</span>
-          <span>最近完成：{{ dataOpsScheduler?.last_finished_at ?? '-' }}</span>
-          <span>下次检查：{{ dataOpsScheduler?.next_run_at ?? '-' }}</span>
-        </div>
-        <el-progress
-          :percentage="dataOpsScheduler?.running ? 100 : 0"
-          :status="dataOpsScheduler?.last_error ? 'exception' : dataOpsScheduler?.running ? undefined : 'success'"
-        />
-      </div>
       <el-descriptions :column="2" border>
         <el-descriptions-item :label="databaseLocationLabel">
           <span class="mono-text">{{ databaseLocation }}</span>
@@ -746,7 +690,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api, type DataHealthRepairPlan, type DataOpsSchedulerStatus, type DataOpsTaskStatus, type DataQualityCalendarCell, type DataQualityCalendarDateRow, type DataQualityCalendarResponse, type DataReliabilityReport, type DataStatusResponse, type JobRecord, type JobStatus, type Minute5MonitorStatus, type QuoteSnapshotMonitorStatus, type TailMlAuditResponse } from '../api/client'
+import { api, type DataHealthRepairPlan, type DataOpsTaskStatus, type DataQualityCalendarCell, type DataQualityCalendarDateRow, type DataQualityCalendarResponse, type DataReliabilityReport, type DataStatusResponse, type JobRecord, type JobStatus, type TailMlAuditResponse } from '../api/client'
 
 const dataStatus = ref<DataStatusResponse | null>(null)
 const loading = ref(false)
@@ -757,9 +701,6 @@ const repairPlanLoading = ref(false)
 const minute5Job = ref<JobRecord | null>(null)
 const maintenanceJob = ref<JobRecord | null>(null)
 const healthRepairJob = ref<JobRecord | null>(null)
-const minute5Monitor = ref<Minute5MonitorStatus | null>(null)
-const quoteSnapshotMonitor = ref<QuoteSnapshotMonitorStatus | null>(null)
-const dataOpsScheduler = ref<DataOpsSchedulerStatus | null>(null)
 const dataOpsTasks = ref<DataOpsTaskStatus[]>([])
 const expandedDataOpsTaskKeys = ref<string[]>([])
 const dataOpsTaskChanging = ref<string | null>(null)
@@ -1052,85 +993,6 @@ const databaseTitle = computed(() => (
 const databaseLocationLabel = computed(() => (
   dataStatus.value?.database.type === 'clickhouse' ? '连接' : '路径'
 ))
-const minute5MonitorText = computed(() => {
-  const monitor = minute5Monitor.value
-  if (!monitor) return '未加载'
-  const result = monitor.last_result ?? {}
-  const displayCycle = Math.max(monitor.started_count ?? 0, monitor.cycle_count + monitor.skip_count)
-  if (result.skip_reason) {
-    const message = typeof result.message === 'string' ? result.message : String(result.skip_reason)
-    const error = monitor.last_error ? `，错误：${monitor.last_error}` : ''
-    return `轮次 ${displayCycle}，完成 ${monitor.cycle_count} 次，跳过 ${monitor.skip_count} 次，${message}${error}`
-  }
-  const target = result.target_datetime ?? '-'
-  const inserted = result.inserted_rows ?? 0
-  const skipped = result.skipped ?? 0
-  const remaining = result.remaining_symbols ?? 0
-  const partial = result.partial ? `，剩余 ${remaining} 只待补` : ''
-  const error = monitor.last_error ? `，错误：${monitor.last_error}` : ''
-  return `轮次 ${displayCycle}，完成 ${monitor.cycle_count} 次，目标 ${target}，插入 ${inserted} 行，跳过 ${skipped}${partial}${error}`
-})
-const minute5MonitorModeText = computed(() => {
-  const monitor = minute5Monitor.value
-  if (!monitor) return '模式：-'
-  return `模式：${monitor.mode === 'auto' ? '自动守护' : '手动'}`
-})
-const minute5MonitorSessionText = computed(() => {
-  const monitor = minute5Monitor.value
-  if (!monitor) return '交易窗口：-'
-  return `交易窗口：${monitor.session.open ? '可执行' : monitor.session.message}`
-})
-const quoteSnapshotMonitorText = computed(() => {
-  const monitor = quoteSnapshotMonitor.value
-  if (!monitor) return '未加载'
-  const result = monitor.last_result ?? {}
-  if (result.skip_reason) {
-    const message = typeof result.message === 'string' ? result.message : String(result.skip_reason)
-    const error = monitor.last_error ? `，错误：${monitor.last_error}` : ''
-    return `轮次 ${monitor.cycle_count}，跳过 ${monitor.skip_count} 次，失败 ${monitor.failure_count} 次，${message}${error}`
-  }
-  const inserted = result.inserted_rows ?? 0
-  const quoteRows = result.quote_rows ?? 0
-  const latest = result.latest_quote_time ?? '-'
-  const timeout = result.timeout ? '，本轮超时' : ''
-  const error = monitor.last_error ? `，错误：${monitor.last_error}` : ''
-  return `轮次 ${monitor.cycle_count}，快照 ${quoteRows} 条，写入 ${inserted} 行，最新 ${latest}${timeout}${error}`
-})
-const quoteSnapshotMonitorModeText = computed(() => {
-  const monitor = quoteSnapshotMonitor.value
-  if (!monitor) return '模式：-'
-  return `模式：${monitor.mode === 'auto' ? '自动守护' : '手动'}`
-})
-const quoteSnapshotMonitorSessionText = computed(() => {
-  const monitor = quoteSnapshotMonitor.value
-  if (!monitor) return '交易窗口：-'
-  return `交易窗口：${monitor.session.open ? '可执行' : monitor.session.message}`
-})
-const quoteSnapshotMonitorCadenceText = computed(() => {
-  const monitor = quoteSnapshotMonitor.value
-  if (!monitor) return '节拍：-'
-  return `节拍：${monitor.config.interval_seconds ?? '-'}s，超时 ${monitor.timeout_count} 次，chunk ${monitor.effective_chunk_size ?? monitor.config.chunk_size ?? '-'}`
-})
-const quoteSnapshotMonitorTimingText = computed(() => {
-  const monitor = quoteSnapshotMonitor.value
-  const timings = monitor?.last_result?.timings
-  if (!timings || typeof timings !== 'object') return '耗时：-'
-  const fetch = Number((timings as Record<string, unknown>).fetch_seconds ?? 0)
-  const write = Number((timings as Record<string, unknown>).write_seconds ?? 0)
-  const rollup = Number((timings as Record<string, unknown>).rollup_seconds ?? 0)
-  return `耗时：拉取 ${formatOptionalSeconds(fetch)}，写入 ${formatOptionalSeconds(write)}，聚合 ${formatOptionalSeconds(rollup)}`
-})
-const dataOpsSchedulerText = computed(() => {
-  const scheduler = dataOpsScheduler.value
-  if (!scheduler) return '未加载'
-  const result = scheduler.last_result ?? {}
-  const jobStatus = typeof result.status === 'string' ? result.status : ''
-  const jobId = typeof result.id === 'string' ? result.id : typeof result.job_id === 'string' ? result.job_id : ''
-  const jobText = jobStatus ? `，最近任务 ${jobStatus}${jobId ? ` / ${jobId}` : ''}` : ''
-  const error = scheduler.last_error ? `，错误：${scheduler.last_error}` : ''
-  return `阶段 ${scheduler.phase}，检查 ${scheduler.cycle_count} 次，维护 ${scheduler.maintenance_count} 次，跳过 ${scheduler.skip_count} 次${jobText}${error}`
-})
-
 async function loadData() {
   loading.value = true
   try {

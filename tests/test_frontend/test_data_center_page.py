@@ -111,8 +111,8 @@ def test_data_center_page_shows_quote_snapshot_pipeline_health() -> None:
     assert "quote_snapshots" in client
     assert "raw_retention_days" in client
     assert "aggregate_retention_days" in client
-    assert "quoteSnapshotMonitorCadenceText" in source
-    assert "quoteSnapshotMonitorTimingText" in source
+    assert "quoteSnapshotMonitorCadenceText" not in source
+    assert "quoteSnapshotMonitorTimingText" not in source
     assert "timeout_count" in client
     assert "effective_chunk_size" in client
 

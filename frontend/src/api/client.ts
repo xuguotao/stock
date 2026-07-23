@@ -1495,24 +1495,6 @@ export const api = {
       body: JSON.stringify(payload)
     })
   },
-  getMinute5Monitor() {
-    return request<Minute5MonitorStatus>('/api/data/minute5-monitor')
-  },
-  startMinute5Monitor(payload: Minute5MonitorPayload) {
-    return request<Minute5MonitorStatus>('/api/data/minute5-monitor/start', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
-  },
-  stopMinute5Monitor() {
-    return request<Minute5MonitorStatus>('/api/data/minute5-monitor/stop', { method: 'POST' })
-  },
-  getQuoteSnapshotMonitor() {
-    return request<QuoteSnapshotMonitorStatus>('/api/data/quote-snapshot-monitor')
-  },
-  getDataOpsScheduler() {
-    return request<DataOpsSchedulerStatus>('/api/data/ops-scheduler')
-  },
   getDataOpsTasks() {
     return request<DataOpsTasksResponse>('/api/data/ops-tasks')
   },
@@ -1663,15 +1645,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload)
     })
-  },
-  startDataOpsScheduler() {
-    return request<DataOpsSchedulerStatus>('/api/data/ops-scheduler/start', { method: 'POST' })
-  },
-  stopDataOpsScheduler() {
-    return request<DataOpsSchedulerStatus>('/api/data/ops-scheduler/stop', { method: 'POST' })
-  },
-  runDataOpsSchedulerOnce() {
-    return request<DataOpsSchedulerStatus>('/api/data/ops-scheduler/run-once', { method: 'POST' })
   },
   runDailyMaintenance(payload: DailyMaintenancePayload = {}) {
     return request<BacktestSubmitResponse>('/api/data/daily-maintenance', {

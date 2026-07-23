@@ -303,7 +303,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api, type JobRecord, type JobStatus, type Minute5MonitorStatus, type Minute5QualityBackfillPlan, type Minute5QualityBar, type Minute5QualityBucket, type Minute5QualityDay, type Minute5QualityInvalidRow, type Minute5QualityMissingSymbol, type Minute5QualitySampleItem, type Minute5QualitySummary } from '../api/client'
+import { api, type DataOpsTaskStatus, type JobRecord, type JobStatus, type Minute5QualityBackfillPlan, type Minute5QualityBar, type Minute5QualityBucket, type Minute5QualityDay, type Minute5QualityInvalidRow, type Minute5QualityMissingSymbol, type Minute5QualitySampleItem, type Minute5QualitySummary } from '../api/client'
 
 const minute5QualityLoading = ref(false)
 const minute5QualitySummary = ref<Minute5QualitySummary | null>(null)
@@ -318,7 +318,7 @@ const minute5QualityDate = ref(todayLabel())
 const minute5QualityDateInitialized = ref(false)
 const minute5QualitySampleMode = ref('random')
 const minute5QualitySelectedSymbol = ref('')
-const minute5Monitor = ref<Minute5MonitorStatus | null>(null)
+const minute5Task = ref<DataOpsTaskStatus | null>(null)
 const invalidRepairJob = ref<JobRecord | null>(null)
 const missingRepairJob = ref<JobRecord | null>(null)
 const repairingInvalidRows = ref(false)
@@ -358,19 +358,11 @@ const dateConclusionInvalid = computed(() => {
 })
 
 const currentTaskTargetBucket = computed(() => {
-  const monitor = minute5Monitor.value
-  if (!monitor) return '-'
-  if (!monitor.running) return '未运行'
+  const task = minute5Task.value
+  if (!task?.last_result) return '-'
 
   // Extract target bucket from progress message
-  const progress = monitor.last_progress
-  if (progress?.message) {
-    const match = progress.message.match(/目标桶:\s*(\d{2}:\d{2})/)
-    if (match) return match[1]
-  }
-
-  // Fallback to last result
-  const result = monitor.last_result ?? {}
+  const result = task.last_result
   const target = result.target_datetime as string | undefined
   if (target) {
     const timeMatch = target.match(/(\d{2}:\d{2}):\d{2}/)
@@ -381,37 +373,32 @@ const currentTaskTargetBucket = computed(() => {
 })
 
 const currentTaskProgress = computed(() => {
-  const monitor = minute5Monitor.value
-  if (!monitor || !monitor.running) return '-'
-  const progress = monitor.last_progress
-  if (!progress) return '-'
-  if (progress.processed !== undefined && progress.total !== undefined) {
-    return `${progress.processed} / ${progress.total} (${progress.percent}%)`
+  const task = minute5Task.value
+  if (!task) return '-'
+  if (task.progress_processed !== null && task.progress_total !== null) {
+    return `${task.progress_processed} / ${task.progress_total} (${task.progress_percent ?? 0}%)`
   }
-  return `${progress.percent}%`
+  return task.progress_percent === null ? '-' : `${task.progress_percent}%`
 })
 
 const currentTaskStatus = computed(() => {
-  const monitor = minute5Monitor.value
-  if (!monitor) return '未启动'
-  if (!monitor.running) return '已停止'
-  const progress = monitor.last_progress
-  if (!progress) return '启动中'
-  if (monitor.last_error) return `错误: ${monitor.last_error}`
-  return progress.stage || '运行中'
+  const task = minute5Task.value
+  if (!task) return '未加载'
+  if (task.last_error) return `错误: ${task.last_error}`
+  return task.progress_stage || task.status
 })
 
 async function loadMinute5Quality() {
   minute5QualityLoading.value = true
   try {
-    const [summary, days, monitor] = await Promise.all([
+    const [summary, days, tasks] = await Promise.all([
       api.getMinute5QualitySummary(),
       api.getMinute5QualityDays({ limit: 30 }),
-      api.getMinute5Monitor(),
+      api.getDataOpsTasks(),
     ])
     minute5QualitySummary.value = summary
     minute5QualityDays.value = days.items
-    minute5Monitor.value = monitor
+    minute5Task.value = tasks.items.find((task) => task.task_key === 'minute5_intraday_sync') ?? null
     if (!minute5QualityDateInitialized.value) {
       minute5QualityDate.value = summary.latest.trade_date ?? days.items[0]?.trade_date ?? minute5QualityDate.value
       minute5QualityDateInitialized.value = true
