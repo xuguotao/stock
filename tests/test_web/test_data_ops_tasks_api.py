@@ -1,11 +1,56 @@
 from __future__ import annotations
 
 from datetime import datetime
+import subprocess
+import sys
 
 from fastapi.testclient import TestClient
 
 from src.data_ops.models import DataOpsTaskConfig, DataOpsTaskStatus
 from src.web.backend.app import create_app
+
+
+def test_importing_app_module_does_not_read_default_jobs_file() -> None:
+    script = """
+from pathlib import Path
+
+default_jobs = (Path.cwd() / "data/web/jobs.json").resolve()
+original_read_text = Path.read_text
+
+def guarded_read_text(self, *args, **kwargs):
+    if self.resolve() == default_jobs:
+        raise RuntimeError(f"DEFAULT_JOBS_READ: {self}")
+    return original_read_text(self, *args, **kwargs)
+
+Path.read_text = guarded_read_text
+import src.web.backend.app
+"""
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_lazy_asgi_entrypoint_creates_app_on_first_request(tmp_path, monkeypatch) -> None:
+    import src.web.backend.app as app_module
+
+    app_factory = app_module.create_app
+    monkeypatch.setattr(app_module, "_default_app", None)
+    monkeypatch.setattr(
+        app_module,
+        "create_app",
+        lambda: app_factory(db_path=tmp_path / "jobs.json"),
+    )
+
+    response = TestClient(app_module.app).get("/api/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
 
 
 class FakeDataOpsRepository:
@@ -65,8 +110,9 @@ class FakeDataOpsRepository:
         self.manual_runs.append((task_key, manual_override))
 
 
-def _app(repo: FakeDataOpsRepository):
+def _app(repo: FakeDataOpsRepository, tmp_path):
     return create_app(
+        db_path=tmp_path / "jobs.json",
         data_ops_repository=repo,
         auto_start_minute5_monitor=False,
         auto_start_quote_snapshot_monitor=False,
@@ -74,9 +120,9 @@ def _app(repo: FakeDataOpsRepository):
     )
 
 
-def test_data_ops_tasks_api_lists_persisted_task_status() -> None:
+def test_data_ops_tasks_api_lists_persisted_task_status(tmp_path) -> None:
     repo = FakeDataOpsRepository()
-    client = TestClient(_app(repo))
+    client = TestClient(_app(repo, tmp_path))
 
     response = client.get("/api/data/ops-tasks")
 
@@ -93,9 +139,9 @@ def test_data_ops_tasks_api_lists_persisted_task_status() -> None:
     assert payload["items"][0]["stale_after_seconds"] == 300
 
 
-def test_data_ops_tasks_api_updates_config() -> None:
+def test_data_ops_tasks_api_updates_config(tmp_path) -> None:
     repo = FakeDataOpsRepository()
-    client = TestClient(_app(repo))
+    client = TestClient(_app(repo, tmp_path))
 
     response = client.put(
         "/api/data/ops-tasks/quality_snapshot/config",
@@ -114,7 +160,7 @@ def test_data_ops_tasks_api_updates_config() -> None:
     assert response.json()["item"]["status"] == "success"
 
 
-def test_universe_profile_rule_change_increments_rule_version() -> None:
+def test_universe_profile_rule_change_increments_rule_version(tmp_path) -> None:
     repo = FakeDataOpsRepository()
     repo.configs["stock_universe_profile_refresh"] = DataOpsTaskConfig(
         task_key="stock_universe_profile_refresh",
@@ -122,7 +168,7 @@ def test_universe_profile_rule_change_increments_rule_version() -> None:
         schedule_kind="daily_time",
         schedule_config={"time": "16:15", "lookback_days": 20, "min_trading_days": 15, "min_average_amount": 10_000_000, "min_listing_age_days": 0, "include_beijing": False},
     )
-    client = TestClient(_app(repo))
+    client = TestClient(_app(repo, tmp_path))
 
     response = client.put("/api/data/ops-tasks/stock_universe_profile_refresh/config", json={
         "enabled": True, "schedule_kind": "daily_time",
@@ -134,9 +180,9 @@ def test_universe_profile_rule_change_increments_rule_version() -> None:
     assert repo.configs["stock_universe_profile_refresh"].schedule_config["rule_version"] == 2
 
 
-def test_data_ops_tasks_api_run_once_sets_manual_trigger_only() -> None:
+def test_data_ops_tasks_api_run_once_sets_manual_trigger_only(tmp_path) -> None:
     repo = FakeDataOpsRepository()
-    client = TestClient(_app(repo))
+    client = TestClient(_app(repo, tmp_path))
 
     response = client.post("/api/data/ops-tasks/quality_snapshot/run-once")
 
@@ -145,12 +191,12 @@ def test_data_ops_tasks_api_run_once_sets_manual_trigger_only() -> None:
     assert repo.manual_runs == [("quality_snapshot", None)]
 
 
-def test_data_ops_run_once_persists_validated_minute5_override_only() -> None:
+def test_data_ops_run_once_persists_validated_minute5_override_only(tmp_path) -> None:
     repo = FakeDataOpsRepository()
     repo.configs["minute5_intraday_sync"] = DataOpsTaskConfig(
         task_key="minute5_intraday_sync", enabled=True, schedule_kind="market_interval", schedule_config={"interval_seconds": 60},
     )
-    client = TestClient(_app(repo))
+    client = TestClient(_app(repo, tmp_path))
 
     response = client.post("/api/data/ops-tasks/minute5_intraday_sync/run-once", json={
         "manual_override": {"trade_date": "2026-07-22", "limit": 0, "include_st": False},
@@ -161,12 +207,12 @@ def test_data_ops_run_once_persists_validated_minute5_override_only() -> None:
     assert repo.manual_runs == [("minute5_intraday_sync", {"trade_date": "2026-07-22", "limit": 0, "include_st": False})]
 
 
-def test_data_ops_run_once_rejects_uncontracted_override() -> None:
+def test_data_ops_run_once_rejects_uncontracted_override(tmp_path) -> None:
     repo = FakeDataOpsRepository()
     repo.configs["post_close_maintenance"] = DataOpsTaskConfig(
         task_key="post_close_maintenance", enabled=True, schedule_kind="daily_time", schedule_config={"time": "15:10"},
     )
-    client = TestClient(_app(repo))
+    client = TestClient(_app(repo, tmp_path))
 
     response = client.post("/api/data/ops-tasks/post_close_maintenance/run-once", json={"manual_override": {"trade_date": "2026-07-22"}})
 
@@ -174,7 +220,7 @@ def test_data_ops_run_once_rejects_uncontracted_override() -> None:
     assert repo.manual_runs == []
 
 
-def test_data_ops_manual_request_contract_rejects_unknown_fields() -> None:
+def test_data_ops_manual_request_contract_rejects_unknown_fields(tmp_path) -> None:
     repo = FakeDataOpsRepository()
     repo.configs["minute5_intraday_sync"] = DataOpsTaskConfig(
         task_key="minute5_intraday_sync", enabled=True, schedule_kind="market_interval", schedule_config={"interval_seconds": 60},
@@ -182,7 +228,7 @@ def test_data_ops_manual_request_contract_rejects_unknown_fields() -> None:
     repo.configs["quote_snapshot_capture"] = DataOpsTaskConfig(
         task_key="quote_snapshot_capture", enabled=True, schedule_kind="market_interval", schedule_config={"interval_seconds": 10},
     )
-    client = TestClient(_app(repo))
+    client = TestClient(_app(repo, tmp_path))
 
     unexpected_request_field = client.post("/api/data/ops-tasks/minute5_intraday_sync/run-once", json={
         "manual_override": {}, "unexpected": True,
@@ -216,16 +262,16 @@ def test_legacy_minute5_route_queues_runner_task_without_web_job(tmp_path) -> No
     assert TestClient(app).get("/api/jobs").json()["items"] == []
 
 
-def test_data_ops_tasks_api_unknown_task_returns_404() -> None:
+def test_data_ops_tasks_api_unknown_task_returns_404(tmp_path) -> None:
     repo = FakeDataOpsRepository()
-    client = TestClient(_app(repo))
+    client = TestClient(_app(repo, tmp_path))
 
     response = client.post("/api/data/ops-tasks/missing/run-once")
 
     assert response.status_code == 404
 
 
-def test_mootdx_monitor_api_returns_persisted_monitor_snapshot() -> None:
+def test_mootdx_monitor_api_returns_persisted_monitor_snapshot(tmp_path) -> None:
     class FakeMootdxMonitor:
         def snapshot(self, *, audit_limit: int = 50):
             assert audit_limit == 50
@@ -236,6 +282,7 @@ def test_mootdx_monitor_api_returns_persisted_monitor_snapshot() -> None:
             }
 
     app = create_app(
+        db_path=tmp_path / "jobs.json",
         data_ops_repository=FakeDataOpsRepository(),
         mootdx_monitor_service=FakeMootdxMonitor(),
         auto_start_minute5_monitor=False,
@@ -249,7 +296,7 @@ def test_mootdx_monitor_api_returns_persisted_monitor_snapshot() -> None:
     assert response.json()["health"]["catalog"]["symbols"] == 4996
 
 
-def test_mootdx_quality_apis_return_quality_snapshots() -> None:
+def test_mootdx_quality_apis_return_quality_snapshots(tmp_path) -> None:
     class FakeMootdxQuality:
         def catalog_quality(self, *, event_limit: int = 200):
             assert event_limit == 12
@@ -261,6 +308,7 @@ def test_mootdx_quality_apis_return_quality_snapshots() -> None:
             return {"summary": {"latest_trade_date": "2026-07-09"}, "daily_coverage": [], "missing_details": []}
 
     app = create_app(
+        db_path=tmp_path / "jobs.json",
         data_ops_repository=FakeDataOpsRepository(),
         mootdx_quality_service=FakeMootdxQuality(),
         auto_start_minute5_monitor=False,

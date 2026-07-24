@@ -1337,7 +1337,19 @@ def _promote_tail_model_manifest(model_root: Path, version: str) -> dict[str, An
     return promoted_manifest
 
 
-app = create_app()
+_default_app: FastAPI | None = None
+
+
+def _get_default_app() -> FastAPI:
+    global _default_app
+    if _default_app is None:
+        _default_app = create_app()
+    return _default_app
+
+
+async def app(scope: Any, receive: Any, send: Any) -> None:
+    """Lazy ASGI entrypoint that preserves ``src.web.backend.app:app``."""
+    await _get_default_app()(scope, receive, send)
 
 
 def _run_tail_ml_train_job(
