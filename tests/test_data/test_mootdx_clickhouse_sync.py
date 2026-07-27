@@ -58,6 +58,15 @@ class IngestionSequenceClickHouse(FakeClickHouse):
         return []
 
 
+class FailingDailyWriteClickHouse(IngestionSequenceClickHouse):
+    """Reject only stock daily-bar writes while retaining final run audits."""
+
+    def execute(self, sql: str, params=None):
+        if "insert into mootdx_stock_kline" in sql.lower():
+            raise RuntimeError("stock kline write failed")
+        return super().execute(sql, params)
+
+
 class XdxrVersionClickHouse(IngestionSequenceClickHouse):
     """Test double which exposes previously written XDXR version hashes."""
 
@@ -207,6 +216,30 @@ def test_sync_mootdx_offline_data_facade_returns_stable_result_shape() -> None:
         "duration_seconds",
     }
     assert result["tasks"] == ["stock_catalog"]
+
+
+def test_stock_kline_daily_write_failure_records_final_run_audit() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    client = FailingDailyWriteClickHouse()
+    result = sync_mootdx_offline_data(
+        client=client,
+        source=FakeSource(),
+        symbols=["000001.SZ"],
+        trade_date=date(2026, 7, 9),
+        tasks=["stock_kline_daily"],
+        ensure_tables=False,
+    )
+
+    assert "stock_kline_daily" in result["failed"]
+    run_row = next(
+        rows[0]
+        for sql, rows in client.inserts
+        if "insert into mootdx_sync_runs" in sql.lower()
+    )
+    assert run_row[4] == "failed"
+    assert "stock_kline_daily" in run_row[7]
+    assert "stock kline write failed" in run_row[7]
 
 
 def test_verify_daily_gaps_only_persists_the_explicit_missing_trading_dates() -> None:
