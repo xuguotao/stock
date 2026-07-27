@@ -1,10 +1,56 @@
 from __future__ import annotations
 
+import inspect
 from datetime import date, datetime
 from types import SimpleNamespace
 
 import pandas as pd
 import pytest
+
+
+def test_sync_mootdx_offline_data_public_signature_is_stable() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    assert list(inspect.signature(sync_mootdx_offline_data).parameters) == [
+        "client",
+        "source",
+        "baostock_source",
+        "symbols",
+        "trade_date",
+        "frequencies",
+        "tasks",
+        "include_beijing",
+        "limit",
+        "ensure_tables",
+        "recheck_no_data",
+        "daily_mode",
+        "daily_offset",
+        "start_date",
+        "end_date",
+        "daily_reconcile",
+        "progress",
+    ]
+
+
+def test_compatibility_facade_reexports_domain_helpers_from_their_owners() -> None:
+    from src.data.mootdx_clickhouse_sync import (
+        _daily_kline_rows as facade_daily_kline_rows,
+        _insert_rows as facade_insert_rows,
+        _resolve_symbols as facade_resolve_symbols,
+        _safe_frame as facade_safe_frame,
+        _xdxr_rows as facade_xdxr_rows,
+    )
+    from src.data.mootdx_sync.catalog import _resolve_symbols
+    from src.data.mootdx_sync.clickhouse import _insert_rows
+    from src.data.mootdx_sync.common import _safe_frame
+    from src.data.mootdx_sync.kline import _daily_kline_rows
+    from src.data.mootdx_sync.xdxr import _xdxr_rows
+
+    assert facade_resolve_symbols is _resolve_symbols
+    assert facade_daily_kline_rows is _daily_kline_rows
+    assert facade_xdxr_rows is _xdxr_rows
+    assert facade_insert_rows is _insert_rows
+    assert facade_safe_frame is _safe_frame
 
 
 class FakeClickHouse:
