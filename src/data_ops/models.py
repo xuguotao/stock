@@ -220,6 +220,21 @@ def default_task_configs() -> list[DataOpsTaskConfig]:
             max_runtime_seconds=7200,
             stale_after_seconds=900,
         ),
+        *[
+            DataOpsTaskConfig(
+                task_key=task_key,
+                enabled=False,
+                schedule_kind="manual",
+                schedule_config={},
+                max_runtime_seconds=3600,
+                stale_after_seconds=900,
+            )
+            for task_key in (
+                "mootdx_daily_gap_repair",
+                "mootdx_daily_gap_verify",
+                "mootdx_daily_gap_review",
+            )
+        ],
         DataOpsTaskConfig(
             task_key="research_adjustment_refresh",
             enabled=True,

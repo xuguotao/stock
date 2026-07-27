@@ -35,6 +35,9 @@ TASK_GROUPS: dict[str, set[str]] = {
         "stock_readiness_repair",
         "minute5_quality_repair",
         "data_health_repair",
+        "mootdx_daily_gap_repair",
+        "mootdx_daily_gap_verify",
+        "mootdx_daily_gap_review",
         *MOOTDX_TASK_KEYS,
     },
 }
@@ -155,6 +158,8 @@ class DataOpsRunner:
                     params.update(canonicalize_manual_override(audit_params))
                 params["progress"] = self._progress_callback(task_config.task_key)
                 params["manual_trigger"] = manual_request is not None or task_config.manual_trigger
+                params["manual_request_id"] = manual_request_id
+                params["runner_run_id"] = run_id
                 result = handler(params)
             except Exception as exc:  # noqa: BLE001 - failures must be recorded and runner continues.
                 failed += 1

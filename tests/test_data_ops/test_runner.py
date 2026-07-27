@@ -161,6 +161,38 @@ def test_runner_records_inner_mootdx_failure_as_failed_run_and_heartbeat() -> No
     assert "AttributeError: bad code" in heartbeat["message"]
 
 
+def test_daily_gap_handlers_preserve_targeted_repair_and_explicit_verify_dates() -> None:
+    repair_calls = []
+    verify_calls = []
+    review_calls = []
+    handlers = build_default_handlers(
+        mootdx_sync_runner=lambda **kwargs: repair_calls.append(kwargs) or {"failed": {}},
+        mootdx_daily_gap_verify_runner=lambda **kwargs: verify_calls.append(kwargs) or {"available": 2, "no_data": 0, "error": 0},
+        mootdx_daily_gap_review_writer=lambda **kwargs: review_calls.append(kwargs) or {"decision": "no_repair"},
+    )
+
+    repair = handlers["mootdx_daily_gap_repair"]({"items": [{
+        "symbol": "000504.SZ", "start_date": "2026-06-11", "end_date": "2026-06-11", "evidence": "缺口",
+    }]})
+    verify = handlers["mootdx_daily_gap_verify"]({"items": [{
+        "symbol": "000524.SZ", "start_date": "2026-07-10", "end_date": "2026-07-13", "evidence": "跨周末",
+        "trade_dates": ["2026-07-10", "2026-07-13"],
+    }]})
+    review = handlers["mootdx_daily_gap_review"]({
+        "symbol": "000524.SZ", "start_date": "2026-07-10", "end_date": "2026-07-13", "reason": "人工确认停牌",
+        "manual_request_id": "request-1", "runner_run_id": "run-1",
+    })
+
+    assert repair["requested_items"] == 1
+    assert repair_calls[0]["daily_mode"] == "backfill"
+    assert repair_calls[0]["recheck_no_data"] is True
+    assert [value.isoformat() for value in verify_calls[0]["items"][0].trade_dates] == ["2026-07-10", "2026-07-13"]
+    assert verify == {"available": 2, "no_data": 0, "error": 0}
+    assert review == {"decision": "no_repair"}
+    assert review_calls[0]["request_id"] == "request-1"
+    assert review_calls[0]["runner_run_id"] == "run-1"
+
+
 def test_runner_consumes_manual_trigger_after_execution() -> None:
     repo = FakeRepository(
         DataOpsTaskConfig(

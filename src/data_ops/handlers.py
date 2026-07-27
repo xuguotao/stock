@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from src.core.constants import format_symbol
@@ -33,6 +34,8 @@ def build_default_handlers(
     mootdx_sync_runner: Callable[..., dict[str, Any]] | None = None,
     stock_universe_profile_runner: Callable[..., dict[str, Any]] | None = None,
     research_adjustment_refresh_runner: Callable[..., dict[str, Any]] | None = None,
+    mootdx_daily_gap_verify_runner: Callable[..., dict[str, Any]] | None = None,
+    mootdx_daily_gap_review_writer: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, TaskHandler]:
     if stock_master_runner is None:
         from src.data.clickhouse_stock_master_sync import sync_clickhouse_stock_master
@@ -84,6 +87,12 @@ def build_default_handlers(
         from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
 
         mootdx_sync_runner = sync_mootdx_offline_data
+    if mootdx_daily_gap_verify_runner is None:
+        from src.data.mootdx_clickhouse_sync import verify_mootdx_daily_gaps
+
+        mootdx_daily_gap_verify_runner = verify_mootdx_daily_gaps
+    if mootdx_daily_gap_review_writer is None:
+        mootdx_daily_gap_review_writer = write_mootdx_daily_gap_review
     if stock_universe_profile_runner is None:
         from src.data.stock_universe_profile import refresh_stock_universe_profiles
 
@@ -124,6 +133,9 @@ def build_default_handlers(
             quality_snapshot_writer=quality_snapshot_writer,
             quote_rollup_runner=quote_rollup_runner,
         ),
+        "mootdx_daily_gap_repair": lambda params: run_mootdx_daily_gap_repair(params, mootdx_sync_runner),
+        "mootdx_daily_gap_verify": lambda params: run_mootdx_daily_gap_verify(params, mootdx_daily_gap_verify_runner),
+        "mootdx_daily_gap_review": lambda params: run_mootdx_daily_gap_review(params, mootdx_daily_gap_review_writer),
         **{
             task_key: lambda params, definition=definition: run_mootdx_sync(
                 params,
@@ -137,6 +149,69 @@ def build_default_handlers(
         "stock_universe_profile_refresh": lambda params: run_stock_universe_profile_refresh(params, stock_universe_profile_runner),
         "research_adjustment_refresh": lambda _params: research_adjustment_refresh_runner(),
     }
+
+
+def run_mootdx_daily_gap_repair(params: dict[str, Any], runner: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+    items = _daily_gap_items(params)
+    progress = params.get("progress")
+    results = []
+    for index, item in enumerate(items, start=1):
+        if callable(progress):
+            progress(int((index - 1) / len(items) * 100), "backfilling", f"回补 {item.symbol} {item.start_date} 至 {item.end_date}", processed=index - 1, total=len(items))
+        sync = runner(symbols=[item.symbol], tasks=["stock_kline_daily"], trade_date=item.end_date,
+                      daily_mode="backfill", start_date=item.start_date, end_date=item.end_date,
+                      recheck_no_data=True, progress=None)
+        results.append({"item": _daily_gap_item_json(item), "sync": sync})
+        if sync.get("failed"):
+            raise RuntimeError(f"Mootdx 日线回补失败: {sync['failed']}")
+    if callable(progress):
+        progress(100, "completed", "日线定向回补完成", processed=len(items), total=len(items))
+    return {"items": results, "requested_items": len(items)}
+
+
+def run_mootdx_daily_gap_verify(params: dict[str, Any], runner: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+    items = _daily_gap_items(params)
+    progress = params.get("progress")
+    return runner(items=items, progress=progress if callable(progress) else None)
+
+
+def run_mootdx_daily_gap_review(params: dict[str, Any], writer: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+    return writer(
+        symbol=str(params["symbol"]), start_date=_as_date(params["start_date"]), end_date=_as_date(params["end_date"]),
+        reason=str(params["reason"]), request_id=str(params["manual_request_id"]), runner_run_id=str(params["runner_run_id"]),
+    )
+
+
+def write_mootdx_daily_gap_review(*, symbol: str, start_date: date, end_date: date, reason: str, request_id: str, runner_run_id: str) -> dict[str, Any]:
+    from src.data.mootdx_clickhouse_sync import ensure_mootdx_tables
+
+    client = ClickHouseStockDataSource()._client_instance()
+    ensure_mootdx_tables(client)
+    decided_at = datetime.now()
+    client.execute("insert into mootdx_daily_gap_reviews values", [
+        (decided_at, request_id, runner_run_id, symbol, start_date, end_date, "no_repair", reason),
+    ])
+    return {"decision": "no_repair", "decided_at": decided_at.isoformat(), "symbol": symbol,
+            "start_date": start_date.isoformat(), "end_date": end_date.isoformat(), "request_id": request_id,
+            "runner_run_id": runner_run_id}
+
+
+def _daily_gap_items(params: dict[str, Any]) -> list[SimpleNamespace]:
+    items = params.get("items")
+    if not isinstance(items, list) or not items:
+        raise ValueError("items must be a non-empty list")
+    return [SimpleNamespace(symbol=str(item["symbol"]), start_date=_as_date(item["start_date"]), end_date=_as_date(item["end_date"]),
+                            evidence=str(item["evidence"]), trade_dates=[_as_date(value) for value in item["trade_dates"]] if item.get("trade_dates") is not None else None)
+            for item in items]
+
+
+def _daily_gap_item_json(item: SimpleNamespace) -> dict[str, Any]:
+    return {"symbol": item.symbol, "start_date": item.start_date.isoformat(), "end_date": item.end_date.isoformat(),
+            "evidence": item.evidence, "trade_dates": [value.isoformat() for value in item.trade_dates] if item.trade_dates else None}
+
+
+def _as_date(value: Any) -> date:
+    return value if isinstance(value, date) else date.fromisoformat(str(value))
 
 
 def run_stock_master_sync(params: dict[str, Any], runner: Callable[..., dict[str, Any]]) -> dict[str, Any]:

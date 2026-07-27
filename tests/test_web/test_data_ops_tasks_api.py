@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 import subprocess
 import sys
 
 from fastapi.testclient import TestClient
 
-from src.data_ops.models import DataOpsTaskConfig, DataOpsTaskStatus
+from src.data_ops.models import DataOpsManualRequest, DataOpsTaskConfig, DataOpsTaskStatus
 from src.web.backend.app import create_app
 
 
@@ -63,7 +64,10 @@ class FakeDataOpsRepository:
                 schedule_config={"interval_seconds": 300},
             )
         }
+        for task_key in ("mootdx_daily_gap_repair", "mootdx_daily_gap_verify", "mootdx_daily_gap_review"):
+            self.configs[task_key] = DataOpsTaskConfig(task_key=task_key, enabled=False, schedule_kind="manual")
         self.manual_runs: list[tuple[str, dict | None]] = []
+        self.manual_requests: dict[str, DataOpsManualRequest] = {}
 
     def ensure_tables(self):
         return None
@@ -108,6 +112,19 @@ class FakeDataOpsRepository:
         if task_key not in self.configs:
             raise KeyError(task_key)
         self.manual_runs.append((task_key, manual_override))
+        request_id = f"request-{len(self.manual_runs)}"
+        self.manual_requests[request_id] = DataOpsManualRequest(
+            request_id=request_id,
+            task_key=task_key,
+            params=manual_override or {},
+            requested_at=datetime(2026, 7, 27, 10, 0),
+            status="pending",
+        )
+        return request_id
+
+    def manual_request_lifecycle(self, request_id):
+        request = self.manual_requests[request_id]
+        return {"request": request, "run": None, "heartbeat": None}
 
 
 def _app(repo: FakeDataOpsRepository, tmp_path):
@@ -187,7 +204,7 @@ def test_data_ops_tasks_api_run_once_sets_manual_trigger_only(tmp_path) -> None:
     response = client.post("/api/data/ops-tasks/quality_snapshot/run-once")
 
     assert response.status_code == 200
-    assert response.json() == {"task_key": "quality_snapshot", "manual_trigger": True}
+    assert response.json() == {"task_key": "quality_snapshot", "manual_trigger": True, "request_id": "request-1"}
     assert repo.manual_runs == [("quality_snapshot", None)]
 
 
@@ -203,7 +220,7 @@ def test_data_ops_run_once_persists_validated_minute5_override_only(tmp_path) ->
     })
 
     assert response.status_code == 200
-    assert response.json() == {"task_key": "minute5_intraday_sync", "manual_trigger": True}
+    assert response.json() == {"task_key": "minute5_intraday_sync", "manual_trigger": True, "request_id": "request-1"}
     assert repo.manual_runs == [("minute5_intraday_sync", {"trade_date": "2026-07-22", "limit": 0, "include_st": False})]
 
 
@@ -326,7 +343,7 @@ def test_mootdx_quality_apis_return_quality_snapshots(tmp_path) -> None:
     assert daily_response.json()["summary"]["latest_trade_date"] == "2026-07-09"
 
 
-def test_mootdx_daily_gap_repair_creates_auditable_targeted_job(tmp_path) -> None:
+def test_mootdx_daily_gap_operations_create_durable_requests_and_never_run_in_web(tmp_path) -> None:
     calls = []
 
     def repair_runner(**kwargs):
@@ -336,15 +353,13 @@ def test_mootdx_daily_gap_repair_creates_auditable_targeted_job(tmp_path) -> Non
     app = create_app(
         db_path=tmp_path / "jobs.json",
         data_ops_repository=FakeDataOpsRepository(),
-        mootdx_daily_gap_repair_runner=repair_runner,
-        run_jobs_inline=True,
         auto_start_minute5_monitor=False,
         auto_start_quote_snapshot_monitor=False,
         auto_start_data_ops_scheduler=False,
     )
     client = TestClient(app)
 
-    response = client.post(
+    repair = client.post(
         "/api/data/mootdx/daily-quality/repair",
         json={
             "items": [
@@ -358,92 +373,48 @@ def test_mootdx_daily_gap_repair_creates_auditable_targeted_job(tmp_path) -> Non
         },
     )
 
-    assert response.status_code == 200
-    job = client.get(f"/api/jobs/{response.json()['job_id']}").json()
-    assert job["kind"] == "mootdx_daily_gap_repair"
-    assert job["status"] == "success"
-    assert calls[0]["symbols"] == ["000504.SZ"]
-    assert calls[0]["start_date"].isoformat() == "2026-06-11"
-    assert calls[0]["end_date"].isoformat() == "2026-06-11"
-
-
-def test_mootdx_daily_gap_repair_marks_returned_task_failure_as_failed(tmp_path) -> None:
-    def repair_runner(**_kwargs):
-        return {"inserted": {}, "failed": {"stock_kline_daily": "RuntimeError: source unavailable"}}
-
-    app = create_app(
-        db_path=tmp_path / "jobs.json",
-        data_ops_repository=FakeDataOpsRepository(),
-        mootdx_daily_gap_repair_runner=repair_runner,
-        run_jobs_inline=True,
-        auto_start_minute5_monitor=False,
-        auto_start_quote_snapshot_monitor=False,
-        auto_start_data_ops_scheduler=False,
-    )
-    client = TestClient(app)
-
-    response = client.post("/api/data/mootdx/daily-quality/repair", json={"items": [{
-        "symbol": "000504.SZ", "start_date": "2026-06-11", "end_date": "2026-06-11", "evidence": "待回补",
+    verify = client.post("/api/data/mootdx/daily-quality/verify", json={"items": [{
+        "symbol": "000505.SZ", "start_date": "2026-06-12", "end_date": "2026-06-12", "evidence": "待核验",
+        "trade_dates": ["2026-06-12"],
     }]})
+    review = client.post("/api/data/mootdx/daily-quality/review-no-repair", json={
+        "symbol": "000506.SZ", "start_date": "2026-06-13", "end_date": "2026-06-13", "reason": "人工确认停牌",
+    })
 
-    job = client.get(f"/api/jobs/{response.json()['job_id']}").json()
-    assert job["status"] == "failed"
-    assert "source unavailable" in job["error"]
-
-
-def test_mootdx_daily_gap_verify_creates_progress_job(tmp_path) -> None:
-    calls = []
-
-    def verify_runner(**kwargs):
-        calls.append(kwargs)
-        return {"available": 1, "no_data": 2, "error": 0}
-
-    app = create_app(
-        db_path=tmp_path / "jobs.json",
-        data_ops_repository=FakeDataOpsRepository(),
-        mootdx_daily_gap_verify_runner=verify_runner,
-        run_jobs_inline=True,
-        auto_start_minute5_monitor=False,
-        auto_start_quote_snapshot_monitor=False,
-        auto_start_data_ops_scheduler=False,
-    )
-    client = TestClient(app)
-
-    response = client.post("/api/data/mootdx/daily-quality/verify", json={"items": [{
-        "symbol": "000524.SZ", "start_date": "2026-06-24", "end_date": "2026-07-07", "evidence": "待核验",
-    }]})
-
-    assert response.status_code == 200
-    job = client.get(f"/api/jobs/{response.json()['job_id']}").json()
-    assert job["kind"] == "mootdx_daily_gap_verify"
-    assert job["status"] == "success"
-    assert job["progress"]["processed"] == 1
-    assert job["progress"]["total"] == 1
-    assert calls[0]["items"][0].symbol == "000524.SZ"
+    assert repair.status_code == verify.status_code == review.status_code == 200
+    assert repair.json() == {"task_key": "mootdx_daily_gap_repair", "manual_trigger": True, "request_id": "request-1"}
+    assert verify.json() == {"task_key": "mootdx_daily_gap_verify", "manual_trigger": True, "request_id": "request-2"}
+    assert review.json() == {"task_key": "mootdx_daily_gap_review", "manual_trigger": True, "request_id": "request-3"}
+    assert calls == []
+    lifecycle = client.get("/api/data/ops-manual-requests/request-2")
+    assert lifecycle.status_code == 200
+    assert lifecycle.json()["request"] == {
+        "request_id": "request-2", "task_key": "mootdx_daily_gap_verify", "params": {
+            "items": [{"symbol": "000505.SZ", "start_date": "2026-06-12", "end_date": "2026-06-12", "evidence": "待核验", "trade_dates": ["2026-06-12"]}],
+        }, "requested_at": "2026-07-27 10:00:00", "status": "pending", "claimed_by": None, "claimed_at": None,
+        "run_id": None, "consumed_at": None, "error": "",
+    }
 
 
-def test_mootdx_daily_gap_verify_passes_explicit_missing_trade_dates_to_runner(tmp_path) -> None:
-    calls = []
-
-    def verify_runner(**kwargs):
-        calls.append(kwargs)
-        return {"available": 0, "no_data": 2, "error": 0}
-
-    app = create_app(
-        db_path=tmp_path / "jobs.json",
-        data_ops_repository=FakeDataOpsRepository(),
-        mootdx_daily_gap_verify_runner=verify_runner,
-        run_jobs_inline=True,
-        auto_start_minute5_monitor=False,
-        auto_start_quote_snapshot_monitor=False,
-        auto_start_data_ops_scheduler=False,
-    )
-    client = TestClient(app)
+def test_mootdx_daily_gap_manual_request_rejects_undeclared_fields(tmp_path) -> None:
+    repo = FakeDataOpsRepository()
+    client = TestClient(_app(repo, tmp_path))
 
     response = client.post("/api/data/mootdx/daily-quality/verify", json={"items": [{
         "symbol": "000524.SZ", "start_date": "2026-07-10", "end_date": "2026-07-13",
-        "trade_dates": ["2026-07-10", "2026-07-13"], "evidence": "跨周末连续缺口",
+        "trade_dates": ["2026-07-10", "2026-07-13"], "evidence": "跨周末连续缺口", "unexpected": True,
     }]})
 
-    assert response.status_code == 200
-    assert [value.isoformat() for value in calls[0]["items"][0].trade_dates] == ["2026-07-10", "2026-07-13"]
+    assert response.status_code == 422
+    assert repo.manual_runs == []
+
+
+def test_daily_quality_frontend_polls_its_manual_request_not_jobstore() -> None:
+    page = (Path(__file__).parents[2] / "frontend/src/pages/DailyKlineQuality.vue").read_text()
+    client = (Path(__file__).parents[2] / "frontend/src/api/client.ts").read_text()
+
+    assert "getDataOpsManualRequest" in page
+    assert "getJob(" not in page
+    assert "/api/jobs" not in page
+    assert "result.request_id" in page
+    assert "getDataOpsManualRequest(requestId" in client

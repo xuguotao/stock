@@ -82,7 +82,7 @@ TASK_GROUP=maintenance DATA_OPS_RUNNER_ID=server-a-maintenance scripts/install_d
 
 - `realtime`：`quote_snapshot_capture`、`quote_rollup_refresh`，用于高频快照和聚合刷新。
 - `intraday`：`minute5_intraday_sync`，用于全市场 5m 分钟线同步。
-- `maintenance`：`stock_master_sync`、`quality_snapshot`、`post_close_maintenance`、`minute5_quality_repair`、`data_health_repair`，用于股票主数据、质量快照、日终维护和受限手工修复。
+- `maintenance`：`stock_master_sync`、`quality_snapshot`、`post_close_maintenance`、`minute5_quality_repair`、`data_health_repair`、`mootdx_daily_gap_repair`、`mootdx_daily_gap_verify`、`mootdx_daily_gap_review`，用于股票主数据、质量快照、日终维护和受限手工修复。
 
 拆分后，5m 分钟线同步耗时较长时不会阻塞快照采集和聚合刷新。
 
@@ -193,6 +193,22 @@ left join (
 ) as heartbeat using (task_key)
 where request.request_id = '<manual_request_id>';
 ```
+
+日线“无需回补”结论只从 ClickHouse 追加审计表读取；可用以下只读 SQL 核查最新结论：
+
+```sql
+select symbol, start_date, end_date,
+       argMax(decision, decided_at) as decision,
+       argMax(reason, decided_at) as reason,
+       max(decided_at) as decided_at,
+       argMax(request_id, decided_at) as request_id,
+       argMax(runner_run_id, decided_at) as runner_run_id
+from mootdx_daily_gap_reviews
+group by symbol, start_date, end_date
+order by decided_at desc;
+```
+
+质量页可在一个发布周期内只读回退本地 `jobs.json` 的旧 review-no-repair 结论；下一发布周期移除该回退及本地 JobStore 读取。
 
 现有表的引擎迁移由独立发布任务执行，不属于本次代码变更：先停止对应 task 的唯一 runner，按保留历史审计的方式将 `data_ops_task_config` 和可能已存在的 `data_ops_manual_requests` 重建为 `ReplacingMergeTree(request_version)`，校验 `system.tables.engine_full` 后再启动 runner。不得用 `ALTER ... ADD COLUMN` 代替这一步，也不得删除历史 `data_ops_task_runs` 或发布记录。
 

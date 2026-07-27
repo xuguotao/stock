@@ -317,7 +317,7 @@ def test_daily_quality_coverage_queries_do_not_force_clickhouse_final() -> None:
                 return [(date(2026, 7, 13), ["000001.SZ"])]
             if "select symbol, min(trade_date) from mootdx_stock_kline" in query:
                 return [("000001.SZ", date(1991, 4, 3))]
-            if "from mootdx_symbol_data_status" in query or "from mootdx_daily_gap_verifications" in query:
+            if "from mootdx_symbol_data_status" in query or "from mootdx_daily_gap_verifications" in query or "from mootdx_daily_gap_reviews" in query:
                 return []
             raise AssertionError(query)
 
@@ -350,6 +350,8 @@ def test_daily_quality_exposes_verified_verdicts_for_each_missing_block_date() -
                     ("002005.SZ", no_data, "no_data"),
                     ("999999.SZ", no_data, "available"),
                 ]
+            if "from mootdx_daily_gap_reviews" in query:
+                return []
             raise AssertionError(query)
 
     payload = MootdxQualityService(client=FakeClient()).daily_quality(lookback_days=30)
@@ -366,3 +368,30 @@ def test_daily_quality_exposes_verified_verdicts_for_each_missing_block_date() -
         "evidence": "Baostock 已确认缺口日期存在日线数据",
         "verification_by_date": {"2026-07-10": "available", "2026-07-11": "no_data"},
     }]
+
+
+def test_daily_quality_reads_clickhouse_no_repair_decisions_before_legacy_jobs() -> None:
+    from src.web.backend.mootdx_quality import MootdxQualityService
+
+    first, missing, last = date(2026, 7, 9), date(2026, 7, 10), date(2026, 7, 11)
+
+    class FakeClient:
+        def execute(self, query, params=None):
+            if "from trade_calendar" in query:
+                return [(last,), (missing,), (first,)]
+            if "from mootdx_stock_catalog final" in query:
+                return [("002005.SZ", date(2004, 7, 5))]
+            if "groupuniqarray(symbol)" in " ".join(query.lower().split()):
+                return [(first, ["002005.SZ"]), (last, ["002005.SZ"])]
+            if "select symbol, min(trade_date) from mootdx_stock_kline" in query:
+                return [("002005.SZ", first)]
+            if "from mootdx_symbol_data_status" in query or "from mootdx_daily_gap_verifications" in query:
+                return []
+            if "from mootdx_daily_gap_reviews" in query:
+                return [("002005.SZ", missing, missing, "人工确认停牌")]
+            raise AssertionError(query)
+
+    payload = MootdxQualityService(client=FakeClient()).daily_quality(lookback_days=30)
+
+    assert payload["missing_details"][0]["classification"] == "reviewed_no_repair"
+    assert payload["missing_details"][0]["evidence"] == "人工核验：人工确认停牌"

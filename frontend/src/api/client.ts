@@ -26,6 +26,23 @@ export interface JobsResponse {
   items: JobRecord[]
 }
 
+export interface DataOpsManualRequestLifecycle {
+  request: {
+    request_id: string
+    task_key: string
+    params: Record<string, unknown>
+    requested_at: string
+    status: JobStatus
+    claimed_by: string | null
+    claimed_at: string | null
+    run_id: string | null
+    consumed_at: string | null
+    error: string
+  }
+  run: { run_id: string; task_key: string; status: JobStatus; started_at: string; finished_at: string | null; duration_seconds: number; result: Record<string, unknown>; error: string } | null
+  heartbeat: { runner_id: string; task_key: string; heartbeat_at: string; status: string; message: string } | null
+}
+
 export interface TailBacktestPayload {
   start: string
   end: string
@@ -1509,14 +1526,17 @@ export const api = {
   getResearchAdjustmentRefreshAudit(refreshId: string) {
     return request<{ item: ResearchAdjustmentRefreshAuditDetail }>(`/api/data/research-adjustment-refresh-audits/${encodeURIComponent(refreshId)}`)
   },
-  createMootdxDailyGapRepair(items: Array<{ symbol: string; start_date: string; end_date: string; evidence: string }>) {
-    return request<{ job_id: string }>('/api/data/mootdx/daily-quality/repair', { method: 'POST', body: JSON.stringify({ items }) })
+  createMootdxDailyGapRepair(items: Array<{ symbol: string; start_date: string; end_date: string; evidence: string; trade_dates?: string[] }>) {
+    return request<{ task_key: string; manual_trigger: boolean; request_id: string }>('/api/data/mootdx/daily-quality/repair', { method: 'POST', body: JSON.stringify({ items }) })
   },
   createMootdxDailyGapVerify(items: Array<{ symbol: string; start_date: string; end_date: string; evidence: string; trade_dates?: string[] }>) {
-    return request<{ job_id: string }>('/api/data/mootdx/daily-quality/verify', { method: 'POST', body: JSON.stringify({ items }) })
+    return request<{ task_key: string; manual_trigger: boolean; request_id: string }>('/api/data/mootdx/daily-quality/verify', { method: 'POST', body: JSON.stringify({ items }) })
   },
   reviewMootdxDailyGapNoRepair(payload: { symbol: string; start_date: string; end_date: string; reason: string }) {
-    return request<{ job_id: string }>('/api/data/mootdx/daily-quality/review-no-repair', { method: 'POST', body: JSON.stringify(payload) })
+    return request<{ task_key: string; manual_trigger: boolean; request_id: string }>('/api/data/mootdx/daily-quality/review-no-repair', { method: 'POST', body: JSON.stringify(payload) })
+  },
+  getDataOpsManualRequest(requestId: string) {
+    return request<DataOpsManualRequestLifecycle>(`/api/data/ops-manual-requests/${encodeURIComponent(requestId)}`)
   },
   updateDataOpsTaskConfig(taskKey: string, payload: DataOpsTaskConfigPayload) {
     return request<{ item: DataOpsTaskStatus }>(`/api/data/ops-tasks/${encodeURIComponent(taskKey)}/config`, {

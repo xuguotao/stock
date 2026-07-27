@@ -10,9 +10,10 @@ from src.data.clickhouse_source import ClickHouseStockDataSource
 
 
 class MootdxQualityService:
-    def __init__(self, *, client: Any | None = None, job_store: Any | None = None) -> None:
+    def __init__(self, *, client: Any | None = None, legacy_job_store: Any | None = None, job_store: Any | None = None) -> None:
         self._client = client
-        self._job_store = job_store
+        # ``job_store`` is the deprecated keyword retained for one release only.
+        self._legacy_job_store = legacy_job_store if legacy_job_store is not None else job_store
 
     def catalog_quality(self, *, event_limit: int = 200) -> dict[str, Any]:
         summary_rows = self._query(
@@ -248,6 +249,10 @@ class MootdxQualityService:
             "select symbol, trade_date, argMax(verdict, verified_at) "
             "from mootdx_daily_gap_verifications where frequency = 'daily' group by symbol, trade_date"
         )
+        review_rows = self._query(
+            "select symbol, start_date, end_date, argMax(reason, decided_at) "
+            "from mootdx_daily_gap_reviews where decision = 'no_repair' group by symbol, start_date, end_date"
+        )
         first_seen = {str(row[0]): _to_date(row[1]) for row in first_rows if _to_date(row[1]) is not None}
         listing_dates = {
             str(row[0]): _to_date(row[1]) or first_seen.get(str(row[0]))
@@ -296,7 +301,15 @@ class MootdxQualityService:
             status_counts[values["status"]] = status_counts.get(values["status"], 0) + 1
         missing_details = []
         gap_counts: dict[str, int] = {}
-        reviewed_no_repair = _reviewed_no_repair_gaps(self._job_store)
+        reviewed_no_repair = {
+            _gap_key(str(row[0]), [_to_date(row[1]), _to_date(row[2])]): str(row[3] or "人工确认无需回补")
+            for row in review_rows
+            if _to_date(row[1]) is not None and _to_date(row[2]) is not None
+        }
+        # Compatibility fallback: remove after the first production release whose
+        # ClickHouse audit table is populated and the legacy jobs.json is retired.
+        for key, reason in _reviewed_no_repair_gaps(self._legacy_job_store).items():
+            reviewed_no_repair.setdefault(key, reason)
         date_positions = {trade_date: index for index, trade_date in enumerate(trade_dates)}
         for symbol, missing_dates in missing_by_symbol.items():
             values = status_by_symbol.get(symbol) or {}

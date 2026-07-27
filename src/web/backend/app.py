@@ -16,7 +16,6 @@ from src.data.clickhouse_quote_snapshot_sync import sync_clickhouse_quote_snapsh
 from src.data.clickhouse_source import ClickHouseStockDataSource
 from src.data.clickhouse_table_maintenance import optimize_quote_snapshot_rollups
 from src.data.clickhouse_daily_sync import sync_clickhouse_daily_from_minute5, sync_clickhouse_index_daily
-from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data, verify_mootdx_daily_gaps
 from src.data.stock_data_readiness import run_readiness_repair, run_readiness_snapshot
 from src.data.fund_tail_market_data import refresh_fund_tail_proxy_quotes
 from src.data.clickhouse_research_dataset import build_clickhouse_research_dataset
@@ -115,6 +114,10 @@ def _validated_manual_override(task_key: str, manual_override: dict[str, Any]) -
             return Minute5QualityRepairManualOverrideRequest.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
         if task_key == "data_health_repair":
             return DataHealthRepairRequest.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
+        if task_key in {"mootdx_daily_gap_repair", "mootdx_daily_gap_verify"}:
+            return MootdxDailyGapRepairRequest.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
+        if task_key == "mootdx_daily_gap_review":
+            return MootdxDailyGapReviewRequest.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors()) from exc
     if task_key == "post_close_maintenance":
@@ -126,6 +129,12 @@ def _request_data_ops_manual_run(repository: Any, task_key: str, manual_override
     if task_key not in {config.task_key for config in repository.list_task_configs()}:
         raise HTTPException(status_code=404, detail="Data ops task not found")
     return repository.request_manual_run(task_key, manual_override=manual_override or None)
+
+
+def _create_mootdx_daily_gap_manual_request(repository: Any, task_key: str, payload: BaseModel) -> dict[str, Any]:
+    params = _validated_manual_override(task_key, payload.model_dump(mode="json", exclude_none=True))
+    request_id = _request_data_ops_manual_run(repository, task_key, params)
+    return {"task_key": task_key, "manual_trigger": True, "request_id": request_id}
 
 
 def _parse_optional_iso_date(value: str | None, *, parameter: str) -> date | None:
@@ -245,6 +254,7 @@ class QuoteSnapshotManualOverrideRequest(BaseModel):
 
 
 class MootdxDailyGapRepairItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     symbol: str = Field(min_length=9, max_length=16)
     start_date: date
     end_date: date
@@ -263,6 +273,8 @@ class MootdxDailyGapRepairItem(BaseModel):
 
 
 class MootdxDailyGapRepairRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     items: list[MootdxDailyGapRepairItem] = Field(min_length=1, max_length=100)
 
 
@@ -271,6 +283,8 @@ class MootdxUniverseProfileFiltersRequest(BaseModel):
 
 
 class MootdxDailyGapReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     symbol: str = Field(min_length=9, max_length=16)
     start_date: date
     end_date: date
@@ -373,8 +387,6 @@ def create_app(
     data_ops_interval_seconds: int = 60,
     data_ops_maintenance_runner=None,
     data_ops_repository=None,
-    mootdx_daily_gap_repair_runner=sync_mootdx_offline_data,
-    mootdx_daily_gap_verify_runner=verify_mootdx_daily_gaps,
     mootdx_monitor_service=None,
     mootdx_quality_service=None,
     research_adjustment_refresh_audit_service=None,
@@ -451,10 +463,8 @@ def create_app(
     app.state.stock_readiness_snapshot_runner = stock_readiness_snapshot_runner
     app.state.stock_readiness_repair_runner = stock_readiness_repair_runner
     app.state.data_ops_repository = data_ops_repository or ClickHouseDataOpsRepository()
-    app.state.mootdx_daily_gap_repair_runner = mootdx_daily_gap_repair_runner
-    app.state.mootdx_daily_gap_verify_runner = mootdx_daily_gap_verify_runner
     app.state.mootdx_monitor_service = mootdx_monitor_service or MootdxMonitorService(repository=app.state.data_ops_repository)
-    app.state.mootdx_quality_service = mootdx_quality_service or MootdxQualityService(job_store=store)
+    app.state.mootdx_quality_service = mootdx_quality_service or MootdxQualityService(legacy_job_store=store)
     app.state.research_adjustment_refresh_audit_service = research_adjustment_refresh_audit_service or ResearchAdjustmentRefreshAuditService()
     app.state.data_quality_calendar = data_quality_calendar_service or DataQualityCalendarService()
     app.state.minute5_quality = minute5_quality_service or Minute5QualityService()
@@ -922,52 +932,24 @@ def create_app(
         return {"item": item}
 
     @app.post("/api/data/mootdx/daily-quality/repair")
-    def create_mootdx_daily_gap_repair(
-        payload: MootdxDailyGapRepairRequest,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, str]:
-        job = store.create_job("mootdx_daily_gap_repair", payload.model_dump(mode="json"))
-        if app.state.run_jobs_inline:
-            _run_mootdx_daily_gap_repair_job(
-                store,
-                app.state.mootdx_daily_gap_repair_runner,
-                job.id,
-                payload,
-            )
-        else:
-            background_tasks.add_task(
-                _run_mootdx_daily_gap_repair_job,
-                store,
-                app.state.mootdx_daily_gap_repair_runner,
-                job.id,
-                payload,
-            )
-        return {"job_id": job.id}
+    def create_mootdx_daily_gap_repair(payload: MootdxDailyGapRepairRequest) -> dict[str, Any]:
+        return _create_mootdx_daily_gap_manual_request(app.state.data_ops_repository, "mootdx_daily_gap_repair", payload)
 
     @app.post("/api/data/mootdx/daily-quality/verify")
-    def create_mootdx_daily_gap_verify(
-        payload: MootdxDailyGapRepairRequest,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, str]:
-        job = store.create_job("mootdx_daily_gap_verify", payload.model_dump(mode="json"))
-        runner = _run_mootdx_daily_gap_verify_job
-        args = (store, app.state.mootdx_daily_gap_verify_runner, job.id, payload)
-        if app.state.run_jobs_inline:
-            runner(*args)
-        else:
-            background_tasks.add_task(runner, *args)
-        return {"job_id": job.id}
+    def create_mootdx_daily_gap_verify(payload: MootdxDailyGapRepairRequest) -> dict[str, Any]:
+        return _create_mootdx_daily_gap_manual_request(app.state.data_ops_repository, "mootdx_daily_gap_verify", payload)
 
     @app.post("/api/data/mootdx/daily-quality/review-no-repair")
-    def review_mootdx_daily_gap_no_repair(payload: MootdxDailyGapReviewRequest) -> dict[str, str]:
-        job = store.create_job("mootdx_daily_gap_review", payload.model_dump(mode="json"))
-        store.update_job(
-            job.id,
-            status="success",
-            result={"decision": "no_repair"},
-            progress=_progress(100, "completed", "已记录人工核验结论"),
-        )
-        return {"job_id": job.id}
+    def review_mootdx_daily_gap_no_repair(payload: MootdxDailyGapReviewRequest) -> dict[str, Any]:
+        return _create_mootdx_daily_gap_manual_request(app.state.data_ops_repository, "mootdx_daily_gap_review", payload)
+
+    @app.get("/api/data/ops-manual-requests/{request_id}")
+    def get_data_ops_manual_request(request_id: str) -> dict[str, Any]:
+        try:
+            lifecycle = app.state.data_ops_repository.manual_request_lifecycle(request_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Data ops manual request not found") from exc
+        return _data_ops_manual_request_lifecycle_item(lifecycle)
 
     @app.get("/api/data/ops-scheduler")
     def get_data_ops_scheduler_status() -> dict[str, Any]:
@@ -2006,61 +1988,6 @@ def _run_stock_readiness_repair_job(
     store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "策略数据就绪度回补完成"))
 
 
-def _run_mootdx_daily_gap_repair_job(
-    store: JobStore,
-    runner,
-    job_id: str,
-    payload: MootdxDailyGapRepairRequest,
-) -> None:
-    items = payload.items
-    store.update_job(job_id, status="running", progress=_progress(2, "starting", f"准备回补 {len(items)} 个日线缺口"))
-    results = []
-    try:
-        for index, item in enumerate(items, start=1):
-            start_percent = 5 + int((index - 1) / len(items) * 85)
-            store.update_job(
-                job_id,
-                status="running",
-                progress=_progress(start_percent, "backfilling", f"回补 {item.symbol} {item.start_date} 至 {item.end_date}"),
-            )
-            sync = runner(
-                symbols=[item.symbol],
-                tasks=["stock_kline_daily"],
-                trade_date=item.end_date,
-                daily_mode="backfill",
-                start_date=item.start_date,
-                end_date=item.end_date,
-                recheck_no_data=True,
-                progress=None,
-            )
-            results.append({"item": item.model_dump(mode="json"), "sync": sync})
-            if sync.get("failed"):
-                raise RuntimeError(f"Mootdx 日线回补失败: {sync['failed']}")
-    except Exception as exc:  # noqa: BLE001 - the job record is the operator-facing audit trail.
-        store.update_job(job_id, status="failed", result={"items": results}, error=str(exc), progress=_progress(100, "failed", "日线定向回补失败"))
-        return
-    store.update_job(
-        job_id,
-        status="success",
-        result={"items": results, "requested_items": len(items)},
-        progress=_progress(100, "completed", "日线定向回补完成，请刷新缺口判断复核"),
-    )
-
-
-def _run_mootdx_daily_gap_verify_job(store: JobStore, runner, job_id: str, payload: MootdxDailyGapRepairRequest) -> None:
-    items = payload.items
-    store.update_job(job_id, status="running", progress=_progress(1, "starting", f"准备核验 {len(items)} 个缺口", processed=0, total=len(items)))
-    try:
-        def report(percent: int, stage: str, message: str) -> None:
-            processed = min(len(items), max(0, round(percent / 100 * len(items))))
-            store.update_job(job_id, status="running", progress=_progress(percent, stage, message, processed=processed, total=len(items)))
-        result = runner(items=items, progress=report)
-    except Exception as exc:
-        store.update_job(job_id, status="failed", error=str(exc), progress=_progress(100, "failed", "Baostock 核验失败", processed=0, total=len(items)))
-        return
-    store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "Baostock 核验完成", processed=len(items), total=len(items)))
-
-
 def _run_clickhouse_dataset_build_job(
     store: JobStore,
     builder,
@@ -2190,6 +2117,29 @@ def _data_ops_status_item(status) -> dict[str, Any]:
         "progress_message": status.progress_message,
         "progress_processed": status.progress_processed,
         "progress_total": status.progress_total,
+    }
+
+
+def _data_ops_manual_request_lifecycle_item(lifecycle: dict[str, Any]) -> dict[str, Any]:
+    request = lifecycle["request"]
+    run = lifecycle.get("run")
+    heartbeat = lifecycle.get("heartbeat")
+    return {
+        "request": {
+            "request_id": request.request_id, "task_key": request.task_key, "params": request.params,
+            "requested_at": _iso_or_none(request.requested_at), "status": request.status,
+            "claimed_by": request.claimed_by, "claimed_at": _iso_or_none(request.claimed_at),
+            "run_id": request.run_id, "consumed_at": _iso_or_none(request.consumed_at), "error": request.error,
+        },
+        "run": ({
+            "run_id": run["run_id"], "task_key": run["task_key"], "status": run["status"],
+            "started_at": _iso_or_none(run["started_at"]), "finished_at": _iso_or_none(run.get("finished_at")),
+            "duration_seconds": run.get("duration_seconds", 0.0), "result": run.get("result") or {}, "error": run.get("error") or "",
+        } if run else None),
+        "heartbeat": ({
+            "runner_id": heartbeat["runner_id"], "task_key": heartbeat["task_key"],
+            "heartbeat_at": _iso_or_none(heartbeat["heartbeat_at"]), "status": heartbeat["status"], "message": heartbeat["message"],
+        } if heartbeat else None),
     }
 
 

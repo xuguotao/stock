@@ -72,6 +72,9 @@ def test_repository_ensures_tables_and_seeds_defaults() -> None:
         "stock_readiness_repair",
         "minute5_quality_repair",
         "data_health_repair",
+        "mootdx_daily_gap_repair",
+        "mootdx_daily_gap_verify",
+        "mootdx_daily_gap_review",
         "research_adjustment_refresh",
         "mootdx_stock_catalog_sync",
         "mootdx_daily_kline_sync",
@@ -110,6 +113,48 @@ def test_repository_migrates_manual_request_audit_columns_idempotently() -> None
         "alter table data_ops_manual_requests add column if not exists request_version" in command
         for command in client.commands
     )
+
+
+def test_repository_returns_one_manual_request_lifecycle_with_its_run_and_heartbeat() -> None:
+    client = FakeClickHouseClient()
+    repo = ClickHouseDataOpsRepository(client=client)
+    repo.upsert_task_config(DataOpsTaskConfig(task_key="mootdx_daily_gap_review", enabled=False, schedule_kind="manual"))
+    request_id = repo.request_manual_run(
+        "mootdx_daily_gap_review",
+        manual_override={"symbol": "000001.SZ", "start_date": "2026-07-10", "end_date": "2026-07-10", "reason": "停牌"},
+        now=datetime(2026, 7, 27, 10, 0),
+    )
+    request = repo.claim_next_manual_request("mootdx_daily_gap_review", "runner-maintenance", now=datetime(2026, 7, 27, 10, 1))
+    assert request is not None
+    run_id = repo.start_run("mootdx_daily_gap_review", "runner-maintenance", manual_request_id=request_id, request_params=request.params, now=datetime(2026, 7, 27, 10, 1))
+    repo.write_heartbeat("runner-maintenance", "mootdx_daily_gap_review", "running", "写入审计", now=datetime(2026, 7, 27, 10, 2))
+    repo.finish_run(run_id, "success", {"decision": "no_repair"}, "", now=datetime(2026, 7, 27, 10, 3))
+    repo.complete_manual_request(request_id, status="success", run_id=run_id, error="", now=datetime(2026, 7, 27, 10, 3))
+
+    lifecycle = repo.manual_request_lifecycle(request_id)
+
+    assert lifecycle["request"].status == "success"
+    assert lifecycle["request"].run_id == run_id
+    assert lifecycle["run"]["manual_request_id"] == request_id
+    assert lifecycle["heartbeat"]["runner_id"] == "runner-maintenance"
+
+
+def test_repository_marks_running_manual_request_failed_when_heartbeat_is_interrupted() -> None:
+    client = FakeClickHouseClient()
+    repo = ClickHouseDataOpsRepository(client=client)
+    repo.upsert_task_config(DataOpsTaskConfig(task_key="mootdx_daily_gap_repair", enabled=False, schedule_kind="manual"))
+    request_id = repo.request_manual_run("mootdx_daily_gap_repair", manual_override={"items": []}, now=datetime(2026, 7, 27, 10, 0))
+    request = repo.claim_next_manual_request("mootdx_daily_gap_repair", "runner-maintenance", now=datetime(2026, 7, 27, 10, 1))
+    assert request is not None
+    run_id = repo.start_run("mootdx_daily_gap_repair", "runner-maintenance", manual_request_id=request_id, now=datetime(2026, 7, 27, 10, 1))
+
+    repo.mark_task_interrupted("mootdx_daily_gap_repair", "runner-maintenance", "心跳超时", now=datetime(2026, 7, 27, 10, 10))
+
+    lifecycle = repo.manual_request_lifecycle(request_id)
+    assert lifecycle["request"].status == "failed"
+    assert lifecycle["request"].run_id == run_id
+    assert lifecycle["run"]["status"] == "failed"
+    assert lifecycle["request"].error == "心跳超时"
 
 
 def test_repository_upgrades_legacy_stock_readiness_snapshot_default_config() -> None:

@@ -428,6 +428,48 @@ class ClickHouseDataOpsRepository:
             raise KeyError(request_id)
         return _manual_request_from_row(rows[0])
 
+    def manual_request_lifecycle(self, request_id: str) -> dict[str, Any]:
+        """Return one durable request with its own run and runner heartbeat."""
+        request = self._get_manual_request(request_id)
+        if hasattr(self.client, "runs"):
+            rows = [row for row in self.client.runs.values() if row.get("manual_request_id") == request_id]
+            run = max(rows, key=lambda row: row["started_at"]) if rows else None
+        else:
+            rows = self._execute(
+                """
+                select run_id, task_key, status, started_at, finished_at, duration_seconds, result, error,
+                       manual_request_id, request_params
+                from data_ops_task_runs
+                where manual_request_id = %(request_id)s
+                order by started_at desc, isNull(finished_at) asc, finished_at desc
+                limit 1
+                """,
+                {"request_id": request_id},
+            )
+            run = _run_from_row(rows[0]) if rows else None
+        if request.claimed_by is None:
+            heartbeat = None
+        elif hasattr(self.client, "heartbeats"):
+            rows = [
+                row for (runner_id, task_key), row in self.client.heartbeats.items()
+                if task_key == request.task_key and runner_id == request.claimed_by
+            ]
+            heartbeat = max(rows, key=lambda row: row["heartbeat_at"]) if rows else None
+        else:
+            runner_id = request.claimed_by
+            rows = self._execute(
+                """
+                select runner_id, task_key, heartbeat_at, status, message
+                from data_ops_task_heartbeats final
+                where task_key = %(task_key)s and runner_id = %(runner_id)s
+                order by heartbeat_at desc
+                limit 1
+                """,
+                {"task_key": request.task_key, "runner_id": runner_id},
+            )
+            heartbeat = ({"runner_id": rows[0][0], "task_key": rows[0][1], "heartbeat_at": rows[0][2], "status": rows[0][3], "message": rows[0][4]} if rows else None)
+        return {"request": request, "run": run, "heartbeat": heartbeat}
+
     def _reconcile_manual_trigger(self, task_key: str, *, now: datetime) -> None:
         """Mirror durable pending work into config; runner always reads the request table as authority."""
         pending = self.next_pending_manual_request(task_key)
@@ -597,6 +639,14 @@ class ClickHouseDataOpsRepository:
         latest_run = self._latest_run(task_key)
         if latest_run and str(latest_run.get("status")) == "running":
             self.finish_run(latest_run["run_id"], "failed", {}, message, now=interrupted_at)
+            if latest_run.get("manual_request_id"):
+                self.complete_manual_request(
+                    str(latest_run["manual_request_id"]),
+                    status="failed",
+                    run_id=latest_run["run_id"],
+                    error=message,
+                    now=interrupted_at,
+                )
         self.write_heartbeat(
             runner_id,
             task_key,

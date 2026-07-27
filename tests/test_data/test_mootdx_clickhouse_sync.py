@@ -371,13 +371,14 @@ def test_sync_marks_allocated_sequence_failed_when_symbol_resolution_raises() ->
     assert "catalog unavailable" in ingestion_rows[-1][7]
 
 
-def test_ensure_mootdx_tables_creates_daily_gap_verifications() -> None:
+def test_ensure_mootdx_tables_creates_daily_gap_audits() -> None:
     from src.data.mootdx_clickhouse_sync import ensure_mootdx_tables
 
     client = FakeClickHouse()
     ensure_mootdx_tables(client)
 
     assert any("create table if not exists mootdx_daily_gap_verifications" in sql.lower() for sql in client.sql)
+    assert any("create table if not exists mootdx_daily_gap_reviews" in sql.lower() for sql in client.sql)
 
 
 def test_insert_catalog_rows_uses_explicit_lifecycle_column_order() -> None:

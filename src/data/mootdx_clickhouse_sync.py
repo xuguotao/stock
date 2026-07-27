@@ -1881,6 +1881,22 @@ MOOTDX_TABLE_SQL = [
     ttl verified_at + interval 1095 day delete
     """,
     """
+    create table if not exists mootdx_daily_gap_reviews (
+        decided_at DateTime,
+        request_id String,
+        runner_run_id String,
+        symbol String,
+        start_date Date,
+        end_date Date,
+        decision LowCardinality(String),
+        reason String
+    )
+    engine = MergeTree
+    partition by toYYYYMM(decided_at)
+    order by (symbol, start_date, end_date, decided_at, request_id)
+    ttl decided_at + interval 1095 day delete
+    """,
+    """
     create table if not exists stock_universe_profiles (
         symbol String,
         as_of_date Date,
