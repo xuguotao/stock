@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, Callable
 
+from src.core.constants import format_symbol
 from src.data.clickhouse_source import ClickHouseStockDataSource
 from src.data.mootdx_source import MootdxSource
 from src.data_ops.mootdx_tasks import MOOTDX_TASK_BY_KEY
 from src.trading.scheduler import TradingScheduler
+from src.web.backend.data_health_repair import build_data_health_repair_plan
+from src.web.backend.minute5_quality import Minute5QualityService
 
 TaskHandler = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -25,9 +29,13 @@ def build_default_handlers(
     stock_master_runner: Callable[..., dict[str, Any]] | None = None,
     stock_readiness_snapshot_runner: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     stock_readiness_repair_runner: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    minute5_quality_service: Any | None = None,
+    minute5_quality_repair_runner: Callable[..., dict[str, Any]] | None = None,
     mootdx_sync_runner: Callable[..., dict[str, Any]] | None = None,
     stock_universe_profile_runner: Callable[..., dict[str, Any]] | None = None,
     research_adjustment_refresh_runner: Callable[..., dict[str, Any]] | None = None,
+    mootdx_daily_gap_verify_runner: Callable[..., dict[str, Any]] | None = None,
+    mootdx_daily_gap_review_writer: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, TaskHandler]:
     if stock_master_runner is None:
         from src.data.clickhouse_stock_master_sync import sync_clickhouse_stock_master
@@ -69,10 +77,22 @@ def build_default_handlers(
         from src.data.stock_data_readiness import run_readiness_repair
 
         stock_readiness_repair_runner = run_readiness_repair
+    if minute5_quality_service is None:
+        minute5_quality_service = Minute5QualityService()
+    if minute5_quality_repair_runner is None:
+        from src.data.clickhouse_minute5_sync import sync_clickhouse_minute5_history_window
+
+        minute5_quality_repair_runner = sync_clickhouse_minute5_history_window
     if mootdx_sync_runner is None:
         from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
 
         mootdx_sync_runner = sync_mootdx_offline_data
+    if mootdx_daily_gap_verify_runner is None:
+        from src.data.mootdx_clickhouse_sync import verify_mootdx_daily_gaps
+
+        mootdx_daily_gap_verify_runner = verify_mootdx_daily_gaps
+    if mootdx_daily_gap_review_writer is None:
+        mootdx_daily_gap_review_writer = write_mootdx_daily_gap_review
     if stock_universe_profile_runner is None:
         from src.data.stock_universe_profile import refresh_stock_universe_profiles
 
@@ -101,6 +121,21 @@ def build_default_handlers(
         ),
         "stock_readiness_snapshot": stock_readiness_snapshot_runner,
         "stock_readiness_repair": stock_readiness_repair_runner,
+        "minute5_quality_repair": lambda params: run_minute5_quality_repair(
+            params, quality_service=minute5_quality_service, repair_runner=minute5_quality_repair_runner
+        ),
+        "data_health_repair": lambda params: run_data_health_repair(
+            params,
+            minute5_runner=minute5_runner,
+            quote_snapshot_runner=quote_snapshot_runner,
+            data_status_runner=data_status_runner,
+            daily_repair_runner=daily_repair_runner,
+            quality_snapshot_writer=quality_snapshot_writer,
+            quote_rollup_runner=quote_rollup_runner,
+        ),
+        "mootdx_daily_gap_repair": lambda params: run_mootdx_daily_gap_repair(params, mootdx_sync_runner),
+        "mootdx_daily_gap_verify": lambda params: run_mootdx_daily_gap_verify(params, mootdx_daily_gap_verify_runner),
+        "mootdx_daily_gap_review": lambda params: run_mootdx_daily_gap_review(params, mootdx_daily_gap_review_writer),
         **{
             task_key: lambda params, definition=definition: run_mootdx_sync(
                 params,
@@ -114,6 +149,69 @@ def build_default_handlers(
         "stock_universe_profile_refresh": lambda params: run_stock_universe_profile_refresh(params, stock_universe_profile_runner),
         "research_adjustment_refresh": lambda _params: research_adjustment_refresh_runner(),
     }
+
+
+def run_mootdx_daily_gap_repair(params: dict[str, Any], runner: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+    items = _daily_gap_items(params)
+    progress = params.get("progress")
+    results = []
+    for index, item in enumerate(items, start=1):
+        if callable(progress):
+            progress(int((index - 1) / len(items) * 100), "backfilling", f"回补 {item.symbol} {item.start_date} 至 {item.end_date}", processed=index - 1, total=len(items))
+        sync = runner(symbols=[item.symbol], tasks=["stock_kline_daily"], trade_date=item.end_date,
+                      daily_mode="backfill", start_date=item.start_date, end_date=item.end_date,
+                      recheck_no_data=True, progress=None)
+        results.append({"item": _daily_gap_item_json(item), "sync": sync})
+        if sync.get("failed"):
+            raise RuntimeError(f"Mootdx 日线回补失败: {sync['failed']}")
+    if callable(progress):
+        progress(100, "completed", "日线定向回补完成", processed=len(items), total=len(items))
+    return {"items": results, "requested_items": len(items)}
+
+
+def run_mootdx_daily_gap_verify(params: dict[str, Any], runner: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+    items = _daily_gap_items(params)
+    progress = params.get("progress")
+    return runner(items=items, progress=progress if callable(progress) else None)
+
+
+def run_mootdx_daily_gap_review(params: dict[str, Any], writer: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+    return writer(
+        symbol=str(params["symbol"]), start_date=_as_date(params["start_date"]), end_date=_as_date(params["end_date"]),
+        reason=str(params["reason"]), request_id=str(params["manual_request_id"]), runner_run_id=str(params["runner_run_id"]),
+    )
+
+
+def write_mootdx_daily_gap_review(*, symbol: str, start_date: date, end_date: date, reason: str, request_id: str, runner_run_id: str) -> dict[str, Any]:
+    from src.data.mootdx_clickhouse_sync import ensure_mootdx_tables
+
+    client = ClickHouseStockDataSource()._client_instance()
+    ensure_mootdx_tables(client)
+    decided_at = datetime.now()
+    client.execute("insert into mootdx_daily_gap_reviews values", [
+        (decided_at, request_id, runner_run_id, symbol, start_date, end_date, "no_repair", reason),
+    ])
+    return {"decision": "no_repair", "decided_at": decided_at.isoformat(), "symbol": symbol,
+            "start_date": start_date.isoformat(), "end_date": end_date.isoformat(), "request_id": request_id,
+            "runner_run_id": runner_run_id}
+
+
+def _daily_gap_items(params: dict[str, Any]) -> list[SimpleNamespace]:
+    items = params.get("items")
+    if not isinstance(items, list) or not items:
+        raise ValueError("items must be a non-empty list")
+    return [SimpleNamespace(symbol=str(item["symbol"]), start_date=_as_date(item["start_date"]), end_date=_as_date(item["end_date"]),
+                            evidence=str(item["evidence"]), trade_dates=[_as_date(value) for value in item["trade_dates"]] if item.get("trade_dates") is not None else None)
+            for item in items]
+
+
+def _daily_gap_item_json(item: SimpleNamespace) -> dict[str, Any]:
+    return {"symbol": item.symbol, "start_date": item.start_date.isoformat(), "end_date": item.end_date.isoformat(),
+            "evidence": item.evidence, "trade_dates": [value.isoformat() for value in item.trade_dates] if item.trade_dates else None}
+
+
+def _as_date(value: Any) -> date:
+    return value if isinstance(value, date) else date.fromisoformat(str(value))
 
 
 def run_stock_master_sync(params: dict[str, Any], runner: Callable[..., dict[str, Any]]) -> dict[str, Any]:
@@ -300,6 +398,98 @@ def run_post_close_maintenance(
     }
 
 
+def run_minute5_quality_repair(
+    params: dict[str, Any],
+    *,
+    quality_service: Any,
+    repair_runner: Callable[..., dict[str, Any]],
+) -> dict[str, Any]:
+    repair_kind = str(params.get("repair_kind") or "")
+    if repair_kind not in {"invalid", "missing"}:
+        raise ValueError("minute5 quality repair_kind must be invalid or missing")
+    trade_date = _trade_date(params)
+    limit = int(params.get("limit") or (1000 if repair_kind == "invalid" else 10000))
+    progress = params.get("progress")
+    inspect = quality_service.invalid_rows if repair_kind == "invalid" else quality_service.missing_symbols
+    if callable(progress):
+        progress(5, "scanning", "扫描异常 5m 分钟线" if repair_kind == "invalid" else "扫描缺口 5m 分钟线")
+    before = inspect(trade_date, limit=limit)
+    requested = {format_symbol(symbol).split(".")[0] for symbol in (params.get("symbols") or [])}
+    symbols: list[str] = []
+    for item in list(before.get("items") or []):
+        symbol = format_symbol(str(item.get("symbol") or "")).split(".")[0]
+        if symbol and (not requested or symbol in requested) and symbol not in symbols:
+            symbols.append(symbol)
+    if not symbols:
+        return {"repair_kind": repair_kind, "trade_date": trade_date.isoformat(), "symbols": [], "before": before, "sync": None, "after": before}
+    delete_result = None
+    if repair_kind == "invalid" and str(params.get("mode") or "delete_and_refetch") == "delete_and_refetch":
+        if callable(progress):
+            progress(20, "deleting", f"删除 {len(symbols)} 只异常标的当日分钟线")
+        delete_result = quality_service.delete_symbol_day_rows(trade_date, symbols)
+    def report(percent: int, stage: str, message: str, **extra: Any) -> None:
+        if callable(progress):
+            progress(25 + int(percent * 0.65), stage, message, **extra)
+    sync_result = repair_runner(
+        start=trade_date, end=trade_date, limit=0, symbols=symbols, include_st=True, progress=report,
+    )
+    if callable(progress):
+        progress(92, "verifying", "复查异常分钟线" if repair_kind == "invalid" else "复查缺口分钟线")
+    after = inspect(trade_date, limit=limit)
+    return {
+        "repair_kind": repair_kind,
+        "trade_date": trade_date.isoformat(),
+        "mode": params.get("mode") if repair_kind == "invalid" else None,
+        "symbols": symbols,
+        "before": before,
+        "delete": delete_result,
+        "sync": sync_result,
+        "after": after,
+    }
+
+
+def run_data_health_repair(
+    params: dict[str, Any],
+    *,
+    minute5_runner: Callable[..., dict[str, Any]],
+    quote_snapshot_runner: Callable[..., dict[str, Any]],
+    data_status_runner: Callable[..., dict[str, Any]],
+    daily_repair_runner: Callable[..., dict[str, Any]],
+    quality_snapshot_writer: Callable[..., dict[str, Any]],
+    quote_rollup_runner: Callable[..., dict[str, Any]],
+) -> dict[str, Any]:
+    progress = params.get("progress")
+    if callable(progress):
+        progress(5, "planning", "生成数据健康修复计划")
+    before_status = data_status_runner()
+    plan = build_data_health_repair_plan(before_status)
+    requested = set(params.get("action_keys") or [])
+    repairs: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    actions = [action for action in plan["actions"] if action.get("auto_repair") and action.get("key") != "quality_snapshot" and (not requested or action["key"] in requested)]
+    for index, action in enumerate(actions, start=1):
+        key = str(action["key"])
+        if callable(progress):
+            progress(10 + int((index - 1) / max(1, len(actions)) * 75), key, str(action["title"]))
+        trade_date = _optional_trade_date(action.get("trade_date"))
+        if key == "minute5_sync" and trade_date is not None:
+            repairs.append({"key": key, "result": minute5_runner(trade_date=trade_date, limit=0, symbols=action.get("symbols") or None, include_st=False, progress=progress if callable(progress) else None)})
+        elif key == "daily_from_minute5" and trade_date is not None:
+            repairs.append({"key": key, "result": daily_repair_runner(trade_date=trade_date)})
+        elif key == "quote_snapshot_sync":
+            repairs.append({"key": key, "result": quote_snapshot_runner(symbols=None, limit=0, include_st=False, progress=progress if callable(progress) else None)})
+        elif key == "quote_rollup_optimize":
+            repairs.append({"key": key, "result": quote_rollup_runner()})
+        else:
+            skipped.append({"key": key, "reason": "缺少可执行的修复参数或修复器"})
+    after_status = data_status_runner()
+    if actions:
+        if callable(progress):
+            progress(90, "quality_snapshot", "写入修复后的质量快照")
+        repairs.append({"key": "quality_snapshot", "result": quality_snapshot_writer(quality=after_status.get("quality"))})
+    return {"before": before_status, "before_plan": plan, "after": after_status, "after_plan": build_data_health_repair_plan(after_status), "repairs": repairs, "skipped": skipped}
+
+
 def _trade_date(params: dict[str, Any]) -> date:
     value = params.get("trade_date")
     if isinstance(value, date):
@@ -307,3 +497,9 @@ def _trade_date(params: dict[str, Any]) -> date:
     if value:
         return datetime.strptime(str(value), "%Y-%m-%d").date()
     return date.today()
+
+
+def _optional_trade_date(value: Any) -> date | None:
+    if value is None:
+        return None
+    return value if isinstance(value, date) else datetime.strptime(str(value), "%Y-%m-%d").date()

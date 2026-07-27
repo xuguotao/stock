@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from src.data_ops.handlers import build_default_handlers
-from src.data_ops.models import DataOpsTaskConfig, DataOpsTaskStatus
+from src.data_ops.models import DataOpsManualRequest, DataOpsTaskConfig, DataOpsTaskStatus
 from src.data_ops.repository import ClickHouseDataOpsRepository
 from src.data_ops.runner import DataOpsRunner, DataOpsRunnerConfig, default_runner_loop_interval
 
@@ -30,6 +30,8 @@ class FakeRepository:
         self.finished: list[tuple[str, str, dict, str]] = []
         self.heartbeats: list[tuple[str, str, str, str]] = []
         self.consumed: list[str] = []
+        self.pending_requests: dict[str, DataOpsManualRequest] = {}
+        self.completed_requests: list[tuple[str, str, str, str]] = []
 
     def ensure_tables(self):
         self.ensure_called = True
@@ -43,8 +45,9 @@ class FakeRepository:
     def list_task_statuses(self, now=None):
         return self.statuses
 
-    def start_run(self, task_key, runner_id, now=None):
+    def start_run(self, task_key, runner_id, manual_request_id=None, request_params=None, now=None):
         self.started.append(task_key)
+        self.started_request = (manual_request_id, request_params)
         return "run-1"
 
     def finish_run(self, run_id, status, result, error, now=None):
@@ -53,9 +56,15 @@ class FakeRepository:
     def write_heartbeat(self, runner_id, task_key, status, message, now=None):
         self.heartbeats.append((runner_id, task_key, status, message))
 
-    def consume_manual_trigger(self, task_key, now=None):
-        self.consumed.append(task_key)
+    def consume_manual_trigger(self, task_key, manual_request_id=None, now=None):
+        self.consumed.append((task_key, manual_request_id))
         return True
+
+    def claim_next_manual_request(self, task_key, runner_id, now=None):
+        return self.pending_requests.pop(task_key, None)
+
+    def complete_manual_request(self, request_id, status, run_id, error, now=None):
+        self.completed_requests.append((request_id, status, run_id, error))
 
 
 def test_runner_executes_due_task_once() -> None:
@@ -74,7 +83,6 @@ def test_runner_executes_due_task_once() -> None:
         clock=lambda: datetime(2026, 6, 12, 10, 0),
         is_trading_day=lambda value: True,
     )
-
     result = runner.run_once()
 
     assert repo.ensure_called is True
@@ -104,7 +112,6 @@ def test_runner_records_failed_task() -> None:
         clock=lambda: datetime(2026, 6, 12, 10, 0),
         is_trading_day=lambda value: True,
     )
-
     result = runner.run_once()
 
     assert repo.finished == [("run-1", "failed", {}, "boom")]
@@ -154,14 +161,47 @@ def test_runner_records_inner_mootdx_failure_as_failed_run_and_heartbeat() -> No
     assert "AttributeError: bad code" in heartbeat["message"]
 
 
+def test_daily_gap_handlers_preserve_targeted_repair_and_explicit_verify_dates() -> None:
+    repair_calls = []
+    verify_calls = []
+    review_calls = []
+    handlers = build_default_handlers(
+        mootdx_sync_runner=lambda **kwargs: repair_calls.append(kwargs) or {"failed": {}},
+        mootdx_daily_gap_verify_runner=lambda **kwargs: verify_calls.append(kwargs) or {"available": 2, "no_data": 0, "error": 0},
+        mootdx_daily_gap_review_writer=lambda **kwargs: review_calls.append(kwargs) or {"decision": "no_repair"},
+    )
+
+    repair = handlers["mootdx_daily_gap_repair"]({"items": [{
+        "symbol": "000504.SZ", "start_date": "2026-06-11", "end_date": "2026-06-11", "evidence": "缺口",
+    }]})
+    verify = handlers["mootdx_daily_gap_verify"]({"items": [{
+        "symbol": "000524.SZ", "start_date": "2026-07-10", "end_date": "2026-07-13", "evidence": "跨周末",
+        "trade_dates": ["2026-07-10", "2026-07-13"],
+    }]})
+    review = handlers["mootdx_daily_gap_review"]({
+        "symbol": "000524.SZ", "start_date": "2026-07-10", "end_date": "2026-07-13", "reason": "人工确认停牌",
+        "manual_request_id": "request-1", "runner_run_id": "run-1",
+    })
+
+    assert repair["requested_items"] == 1
+    assert repair_calls[0]["daily_mode"] == "backfill"
+    assert repair_calls[0]["recheck_no_data"] is True
+    assert [value.isoformat() for value in verify_calls[0]["items"][0].trade_dates] == ["2026-07-10", "2026-07-13"]
+    assert verify == {"available": 2, "no_data": 0, "error": 0}
+    assert review == {"decision": "no_repair"}
+    assert review_calls[0]["request_id"] == "request-1"
+    assert review_calls[0]["runner_run_id"] == "run-1"
+
+
 def test_runner_consumes_manual_trigger_after_execution() -> None:
     repo = FakeRepository(
         DataOpsTaskConfig(
             task_key="quality_snapshot",
             enabled=False,
-            schedule_kind="manual",
-            schedule_config={},
-            manual_trigger=True,
+                schedule_kind="manual",
+                schedule_config={},
+                manual_trigger=True,
+                manual_request_id="request-quality",
         )
     )
     runner = DataOpsRunner(
@@ -171,10 +211,223 @@ def test_runner_consumes_manual_trigger_after_execution() -> None:
         clock=lambda: datetime(2026, 6, 12, 10, 0),
         is_trading_day=lambda value: False,
     )
+    repo.pending_requests["quality_snapshot"] = DataOpsManualRequest(
+        request_id="request-quality",
+        task_key="quality_snapshot",
+        params={},
+        requested_at=datetime(2026, 6, 12, 9, 59),
+        status="pending",
+    )
 
     runner.run_once()
 
-    assert repo.consumed == ["quality_snapshot"]
+    assert repo.consumed == []
+    assert repo.completed_requests == [("request-quality", "success", "run-1", "")]
+
+
+def test_runner_merges_manual_override_only_for_triggered_run() -> None:
+    received: list[dict] = []
+    repo = FakeRepository(
+        DataOpsTaskConfig(
+            task_key="minute5_intraday_sync",
+            enabled=True,
+            schedule_kind="market_interval",
+            schedule_config={
+                "interval_seconds": 60,
+                "include_st": True,
+                "manual_override": {"trade_date": "2026-07-22", "include_st": False},
+            },
+            manual_trigger=True,
+            manual_request_id="request-minute5",
+        )
+    )
+    runner = DataOpsRunner(
+        repository=repo,
+        handlers={"minute5_intraday_sync": lambda params: received.append(params) or {"rows": 1}},
+        config=DataOpsRunnerConfig(runner_id="runner-a", once=True),
+        clock=lambda: datetime(2026, 7, 22, 10, 0),
+        is_trading_day=lambda _value: True,
+    )
+    repo.pending_requests["minute5_intraday_sync"] = DataOpsManualRequest(
+        request_id="request-minute5",
+        task_key="minute5_intraday_sync",
+        params={"trade_date": "2026-07-22", "include_st": False},
+        requested_at=datetime(2026, 7, 22, 9, 59),
+        status="pending",
+    )
+
+    runner.run_once()
+
+    assert len(received) == 1
+    assert received[0]["interval_seconds"] == 60
+    assert received[0]["include_st"] is False
+    assert received[0]["trade_date"] == "2026-07-22"
+    assert callable(received[0]["progress"])
+    assert received[0]["manual_trigger"] is True
+
+
+def test_runner_records_manual_request_identity_and_consumes_that_request_only() -> None:
+    received: list[dict] = []
+    repo = FakeRepository(
+        DataOpsTaskConfig(
+            task_key="minute5_intraday_sync",
+            enabled=True,
+            schedule_kind="market_interval",
+            schedule_config={
+                "interval_seconds": 60,
+                "manual_override": {"trade_date": "2026-07-22"},
+            },
+            manual_trigger=True,
+            manual_request_id="request-123",
+        )
+    )
+    runner = DataOpsRunner(
+        repository=repo,
+        handlers={"minute5_intraday_sync": lambda params: received.append(params) or {"rows": 1}},
+        config=DataOpsRunnerConfig(runner_id="runner-a", once=True),
+        clock=lambda: datetime(2026, 7, 22, 10, 0),
+        is_trading_day=lambda _value: True,
+    )
+    repo.pending_requests["minute5_intraday_sync"] = DataOpsManualRequest(
+        request_id="request-123",
+        task_key="minute5_intraday_sync",
+        params={"trade_date": "2026-07-22"},
+        requested_at=datetime(2026, 7, 22, 9, 59),
+        status="pending",
+    )
+
+    runner.run_once()
+
+    assert repo.started_request == ("request-123", {"trade_date": "2026-07-22"})
+    assert repo.consumed == []
+    assert repo.completed_requests == [("request-123", "success", "run-1", "")]
+
+
+def test_runner_consumes_durable_manual_request_and_preserves_audit() -> None:
+    class InMemoryClickHouseClient:
+        def __init__(self) -> None:
+            self.configs: dict[str, dict] = {}
+            self.runs: dict[str, dict] = {}
+            self.heartbeats: dict[tuple[str, str], dict] = {}
+            self.manual_requests: dict[str, dict] = {}
+
+        def execute(self, _query: str, _params=None):
+            return []
+
+    now = datetime(2026, 7, 22, 10, 0)
+    client = InMemoryClickHouseClient()
+    repository = ClickHouseDataOpsRepository(client=client)
+    repository.upsert_task_config(
+        DataOpsTaskConfig(task_key="quality_snapshot", enabled=False, schedule_kind="manual"), now=now
+    )
+    request_id = repository.request_manual_run(
+        "quality_snapshot", manual_override={"scope": "manual"}, now=now
+    )
+
+    result = DataOpsRunner(
+        repository=repository,
+        handlers={"quality_snapshot": lambda params: {"scope": params["scope"]}},
+        config=DataOpsRunnerConfig(runner_id="runner-a", once=True, task_key="quality_snapshot"),
+        clock=lambda: now,
+        is_trading_day=lambda _value: True,
+    ).run_once()
+
+    run = next(item for item in client.runs.values() if item["task_key"] == "quality_snapshot")
+    assert result == {"executed": 1, "failed": 0, "skipped": 0}
+    assert run["manual_request_id"] == request_id
+    assert run["request_params"] == {"scope": "manual"}
+    assert client.manual_requests[request_id]["status"] == "success"
+    assert repository._get_config("quality_snapshot").manual_trigger is False
+
+
+def test_runner_audits_manual_override_before_handler_can_mutate_nested_values() -> None:
+    repo = FakeRepository(
+        DataOpsTaskConfig(
+            task_key="minute5_intraday_sync",
+            enabled=True,
+            schedule_kind="market_interval",
+            schedule_config={
+                "interval_seconds": 60,
+                "manual_override": {"window": {"start": "09:30"}},
+            },
+            manual_trigger=True,
+            manual_request_id="request-123",
+        )
+    )
+
+    def malicious_handler(params):
+        params["window"]["start"] = "MUTATED"
+        return {"rows": 1}
+
+    runner = DataOpsRunner(
+        repository=repo,
+        handlers={"minute5_intraday_sync": malicious_handler},
+        config=DataOpsRunnerConfig(runner_id="runner-a", once=True),
+        clock=lambda: datetime(2026, 7, 22, 10, 0),
+        is_trading_day=lambda _value: True,
+    )
+    repo.pending_requests["minute5_intraday_sync"] = DataOpsManualRequest(
+        request_id="request-123",
+        task_key="minute5_intraday_sync",
+        params={"window": {"start": "09:30"}},
+        requested_at=datetime(2026, 7, 22, 9, 59),
+        status="pending",
+    )
+
+    runner.run_once()
+
+    assert repo.started_request == ("request-123", {"window": {"start": "09:30"}})
+
+
+def test_runner_does_not_execute_legacy_manual_trigger_without_request_id() -> None:
+    received: list[dict] = []
+    repo = FakeRepository(
+        DataOpsTaskConfig(
+            task_key="quality_snapshot",
+            enabled=True,
+            schedule_kind="manual",
+            manual_trigger=True,
+        )
+    )
+
+    result = DataOpsRunner(
+        repository=repo,
+        handlers={"quality_snapshot": lambda params: received.append(params) or {"rows": 1}},
+        config=DataOpsRunnerConfig(runner_id="runner-a", once=True),
+        clock=lambda: datetime(2026, 7, 22, 10, 0),
+        is_trading_day=lambda _value: True,
+    ).run_once()
+
+    assert received == []
+    assert repo.started == []
+    assert repo.consumed == []
+    assert result == {"executed": 0, "failed": 0, "skipped": 1}
+
+
+def test_runner_does_not_execute_legacy_config_trigger_even_when_it_has_an_id() -> None:
+    received: list[dict] = []
+    repo = FakeRepository(
+        DataOpsTaskConfig(
+            task_key="quality_snapshot",
+            enabled=True,
+            schedule_kind="manual",
+            manual_trigger=True,
+            manual_request_id="legacy-config-id",
+        )
+    )
+
+    result = DataOpsRunner(
+        repository=repo,
+        handlers={"quality_snapshot": lambda params: received.append(params) or {"rows": 1}},
+        config=DataOpsRunnerConfig(runner_id="runner-a", once=True),
+        clock=lambda: datetime(2026, 7, 22, 10, 0),
+        is_trading_day=lambda _value: True,
+    ).run_once()
+
+    assert received == []
+    assert repo.started == []
+    assert repo.completed_requests == []
+    assert result == {"executed": 0, "failed": 0, "skipped": 1}
 
 
 def test_runner_progress_callback_writes_heartbeat_updates() -> None:
@@ -294,9 +547,10 @@ def test_maintenance_runner_includes_stock_readiness_tasks() -> None:
         DataOpsTaskConfig(
             task_key="stock_readiness_repair",
             enabled=True,
-            schedule_kind="manual",
-            schedule_config={},
-            manual_trigger=True,
+                schedule_kind="manual",
+                schedule_config={},
+                manual_trigger=True,
+                manual_request_id="request-readiness",
         ),
         DataOpsTaskConfig(
             task_key="quality_snapshot",
@@ -315,6 +569,13 @@ def test_maintenance_runner_includes_stock_readiness_tasks() -> None:
         config=DataOpsRunnerConfig(runner_id="runner-maintenance", once=True, task_group="maintenance"),
         clock=lambda: datetime(2026, 7, 8, 15, 45),
         is_trading_day=lambda value: True,
+    )
+    repo.pending_requests["stock_readiness_repair"] = DataOpsManualRequest(
+        request_id="request-readiness",
+        task_key="stock_readiness_repair",
+        params={},
+        requested_at=datetime(2026, 7, 8, 15, 44),
+        status="pending",
     )
 
     result = runner.run_once()

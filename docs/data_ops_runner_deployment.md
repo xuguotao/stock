@@ -57,7 +57,7 @@ python -m src.data_ops.runner --once --task-group maintenance
 
 - 不需要启动 Web 后台。
 - 不需要存在 `data/web/jobs.legacy_local_db3`。
-- ClickHouse 中出现 `data_ops_task_config`、`data_ops_task_runs`、`data_ops_task_heartbeats`。
+- ClickHouse 中出现 `data_ops_task_config`、`data_ops_manual_requests`、`data_ops_task_runs`、`data_ops_task_heartbeats`。
 - Web 后台连接同一个 ClickHouse 后，可以在数据中心看到任务状态。
 
 ## macOS launchd
@@ -82,7 +82,7 @@ TASK_GROUP=maintenance DATA_OPS_RUNNER_ID=server-a-maintenance scripts/install_d
 
 - `realtime`：`quote_snapshot_capture`、`quote_rollup_refresh`，用于高频快照和聚合刷新。
 - `intraday`：`minute5_intraday_sync`，用于全市场 5m 分钟线同步。
-- `maintenance`：`stock_master_sync`、`quality_snapshot`、`post_close_maintenance`，用于股票主数据、质量快照和日终维护。
+- `maintenance`：`stock_master_sync`、`quality_snapshot`、`post_close_maintenance`、`minute5_quality_repair`、`data_health_repair`、`mootdx_daily_gap_repair`、`mootdx_daily_gap_verify`、`mootdx_daily_gap_review`，用于股票主数据、质量快照、日终维护和受限手工修复。
 
 拆分后，5m 分钟线同步耗时较长时不会阻塞快照采集和聚合刷新。
 
@@ -137,3 +137,79 @@ systemctl enable --now stock-data-ops@maintenance.service
 - 最近错误。
 - runner 心跳。
 - 手动运行触发状态。
+
+## 手动触发审计（只读）
+
+Web 的“运行一次”只写控制面持久化记录：更新 `data_ops_task_config.manual_trigger` 镜像，并追加一条 `data_ops_manual_requests` 请求。请求记录包含不可变的 `request_id` 与经过任务参数契约校验的 `params`；Web 不执行同步、修复或监控循环。runner 从请求表顺序消费，写入 `data_ops_task_runs.manual_request_id/request_params` 与心跳，再将请求标记为 `success` 或 `failed`。
+
+同一个 `task_key` 当前必须只有一个 runner 消费者。`realtime`、`intraday`、`maintenance` 可以并行，但不得部署两个 runner 抢占同一任务；若以后需要竞争消费，应迁移到提供原子 claim/lease 的队列或事务性存储。
+
+`request_version` 是请求及配置镜像的严格递增替换版本。首次部署时 `ensure_tables` 会创建采用该版本的新表；已有表仅新增列不能改变 `ReplacingMergeTree` 的引擎版本表达式，必须在独立的发布/数据库迁移中完成引擎迁移后再启用 durable request 消费。本任务不执行该迁移、部署或 runner 重启。
+
+可用以下只读 SQL 按请求 ID 验证配置镜像、请求、运行和最近心跳链路：
+
+```sql
+select
+    config.task_key,
+    config.manual_trigger,
+    config.manual_triggered_at,
+    config.manual_request_id as mirrored_request_id,
+    request.request_id,
+    request.params as requested_params,
+    request.status as request_status,
+    request.claimed_by,
+    request.claimed_at,
+    request.consumed_at,
+    run.status as run_status,
+    run.manual_request_id as run_request_id,
+    run.request_params as run_params,
+    run.started_at,
+    run.finished_at,
+    run.error,
+    heartbeat.runner_id,
+    heartbeat.status as heartbeat_status,
+    heartbeat.heartbeat_at,
+    heartbeat.message
+from data_ops_task_config final as config
+left join data_ops_manual_requests final as request
+    on request.task_key = config.task_key
+left join (
+    select task_key, manual_request_id,
+           argMax(status, (isNotNull(finished_at), finished_at, status != 'running')) as status,
+           argMax(request_params, (isNotNull(finished_at), finished_at, status != 'running')) as request_params,
+           min(started_at) as started_at,
+           max(finished_at) as finished_at,
+           argMax(error, (isNotNull(finished_at), finished_at, status != 'running')) as error
+    from data_ops_task_runs
+    group by task_key, manual_request_id
+) as run on run.manual_request_id = request.request_id
+left join (
+    select task_key, argMax(runner_id, heartbeat_at) as runner_id,
+           argMax(status, heartbeat_at) as status,
+           max(heartbeat_at) as heartbeat_at,
+           argMax(message, heartbeat_at) as message
+    from data_ops_task_heartbeats
+    group by task_key
+) as heartbeat using (task_key)
+where request.request_id = '<manual_request_id>';
+```
+
+日线“无需回补”结论只从 ClickHouse 追加审计表读取；可用以下只读 SQL 核查最新结论：
+
+```sql
+select symbol, start_date, end_date,
+       argMax(decision, decided_at) as decision,
+       argMax(reason, decided_at) as reason,
+       max(decided_at) as decided_at,
+       argMax(request_id, decided_at) as request_id,
+       argMax(runner_run_id, decided_at) as runner_run_id
+from mootdx_daily_gap_reviews
+group by symbol, start_date, end_date
+order by decided_at desc;
+```
+
+质量页可在一个发布周期内只读回退本地 `jobs.json` 的旧 review-no-repair 结论；下一发布周期移除该回退及本地 JobStore 读取。
+
+现有表的引擎迁移由独立发布任务执行，不属于本次代码变更：先停止对应 task 的唯一 runner，按保留历史审计的方式将 `data_ops_task_config` 和可能已存在的 `data_ops_manual_requests` 重建为 `ReplacingMergeTree(request_version)`，校验 `system.tables.engine_full` 后再启动 runner。不得用 `ALTER ... ADD COLUMN` 代替这一步，也不得删除历史 `data_ops_task_runs` 或发布记录。
+
+The deprecated monitor and scheduler endpoints return HTTP 410 with a task API migration target. `/api/data/daily-maintenance` also always returns HTTP 410; callers must use `/api/data/ops-tasks/post_close_maintenance/run-once`. Remove these adapters after the frontend and documented callers have used `/api/data/ops-tasks` exclusively for one release.

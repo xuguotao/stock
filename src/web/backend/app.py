@@ -3,21 +3,19 @@
 from __future__ import annotations
 
 import json
-from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Literal
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
-from src.data.clickhouse_minute5_sync import sync_clickhouse_minute5_history_window, sync_clickhouse_minute5_kline
+from src.data.clickhouse_minute5_sync import sync_clickhouse_minute5_kline
 from src.data.clickhouse_quote_snapshot_sync import sync_clickhouse_quote_snapshots
 from src.data.clickhouse_source import ClickHouseStockDataSource
 from src.data.clickhouse_table_maintenance import optimize_quote_snapshot_rollups
 from src.data.clickhouse_daily_sync import sync_clickhouse_daily_from_minute5, sync_clickhouse_index_daily
-from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data, verify_mootdx_daily_gaps
 from src.data.stock_data_readiness import run_readiness_repair, run_readiness_snapshot
 from src.data.fund_tail_market_data import refresh_fund_tail_proxy_quotes
 from src.data.clickhouse_research_dataset import build_clickhouse_research_dataset
@@ -32,10 +30,21 @@ from src.ml.tail_model_registry import evaluate_promotion_gate
 from src.ml.tail_rule_baseline import evaluate_tail_rule_baseline
 from src.trading.scheduler import TradingScheduler
 from src.web.backend.backtests import TailBacktestRequest, run_tail_backtest
-from src.web.backend.data_ops_scheduler import DataOpsScheduler, DataOpsSchedulerConfig
 from src.web.backend.mootdx_monitor import MootdxMonitorService
 from src.web.backend.mootdx_quality import MootdxQualityService
-from src.data_ops.models import DataOpsTaskConfig
+from src.web.backend.research_adjustment_refresh_audits import ResearchAdjustmentRefreshAuditService
+from src.web.backend.data_ops_api import (
+    DailyMaintenanceRequest,
+    DataHealthRepairRequest,
+    Minute5QualityRepairManualOverrideRequest,
+    SyncMinute5Request,
+    data_ops_status_item as _data_ops_status_item,
+    request_data_ops_manual_run as _request_data_ops_manual_run,
+    validated_manual_override as _validated_manual_override,
+)
+from src.web.backend.data_ops_routes import router as data_ops_router
+from src.web.backend.mootdx_routes import router as mootdx_router
+from src.web.backend.research_adjustment_routes import router as research_adjustment_router
 from src.data_ops.repository import ClickHouseDataOpsRepository
 from src.web.backend.data_quality_calendar import DataQualityCalendarService
 from src.web.backend.minute5_quality import Minute5QualityService
@@ -68,8 +77,6 @@ from src.web.backend.fund_tail import (
     upsert_fund_watchlist_item,
 )
 from src.web.backend.jobs import JobRecord, JobStore
-from src.web.backend.minute5_monitor import Minute5MonitorConfig, Minute5UpdateMonitor
-from src.web.backend.quote_snapshot_monitor import QuoteSnapshotMonitor, QuoteSnapshotMonitorConfig
 from src.web.backend.stock_trend import analyze_stock_trend
 from src.web.backend.stock_readiness import build_readiness_summary, parse_dimensions, query_readiness
 from src.web.backend.tail_live import TailLiveSelectionRequest, run_tail_live_selection
@@ -77,39 +84,14 @@ from src.web.backend.tail_replay_backtest import TailReplayBacktestRequest, run_
 from src.web.backend.watchlist_monitor import get_watchlist_config, get_watchlist_report
 
 TAIL_RESULT_ENRICHMENT_RANK_LIMIT = 300
-_MOOTDX_XDXR_RUN_STATUSES = {"success", "failed"}
-_MOOTDX_XDXR_AUDIT_STATUSES = {"success", "empty", "error"}
-_STOCK_UNIVERSE_RULE_KEYS = (
-    "lookback_days",
-    "min_trading_days",
-    "min_average_amount",
-    "min_listing_age_days",
-    "include_beijing",
-)
-
-
-def _parse_optional_iso_date(value: str | None, *, parameter: str) -> date | None:
-    if value is None:
-        return None
-    try:
-        return date.fromisoformat(value)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=f"{parameter} must be an ISO date") from exc
-
-
 class CreateJobRequest(BaseModel):
     kind: str = Field(min_length=1)
     params: dict[str, Any] = Field(default_factory=dict)
 
 
-class SyncMinute5Request(BaseModel):
-    trade_date: date
-    limit: int = Field(default=0, ge=0)
-    symbols: list[str] | None = None
-    include_st: bool = False
-
-
 class Minute5InvalidRepairRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     trade_date: date
     symbols: list[str] | None = None
     mode: Literal["refetch", "delete_and_refetch"] = "delete_and_refetch"
@@ -117,20 +99,11 @@ class Minute5InvalidRepairRequest(BaseModel):
 
 
 class Minute5MissingRepairRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     trade_date: date
     symbols: list[str] | None = None
     limit: int = Field(default=10000, ge=1, le=10000)
-
-
-class DailyMaintenanceRequest(BaseModel):
-    trade_date: date | None = None
-    retry_no_data: bool = True
-    run_strategy_review: bool = True
-    strategy_limit: int = Field(default=500, ge=1)
-    strategy_top_n: int = Field(default=10, ge=1)
-    strategy_universe: str = "default"
-    bars_cache_dir: str = "data/cache/bars"
-    output_dir: str = "reports/tail_session"
 
 
 class TailModelTrainRequest(BaseModel):
@@ -143,70 +116,10 @@ class TailModelTrainRequest(BaseModel):
     symbols: list[str] | None = None
 
 
-class DataHealthRepairRequest(BaseModel):
-    action_keys: list[str] | None = None
-
-
-class DataOpsTaskConfigRequest(BaseModel):
-    enabled: bool
-    schedule_kind: str
-    schedule_config: dict[str, Any] = Field(default_factory=dict)
-    max_runtime_seconds: int = Field(default=1800, ge=1)
-    stale_after_seconds: int = Field(default=300, ge=1)
-
-
-class MootdxDailyGapRepairItem(BaseModel):
-    symbol: str = Field(min_length=9, max_length=16)
-    start_date: date
-    end_date: date
-    evidence: str = Field(min_length=1, max_length=300)
-    trade_dates: list[date] | None = Field(default=None, min_length=1)
-
-    @model_validator(mode="after")
-    def validate_trade_dates(self) -> "MootdxDailyGapRepairItem":
-        if self.trade_dates is None:
-            return self
-        if len(set(self.trade_dates)) != len(self.trade_dates):
-            raise ValueError("trade_dates must not contain duplicates")
-        if any(value < self.start_date or value > self.end_date for value in self.trade_dates):
-            raise ValueError("trade_dates must be within start_date and end_date")
-        return self
-
-
-class MootdxDailyGapRepairRequest(BaseModel):
-    items: list[MootdxDailyGapRepairItem] = Field(min_length=1, max_length=100)
-
-
-class MootdxUniverseProfileFiltersRequest(BaseModel):
-    filters: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class MootdxDailyGapReviewRequest(BaseModel):
-    symbol: str = Field(min_length=9, max_length=16)
-    start_date: date
-    end_date: date
-    reason: str = Field(min_length=2, max_length=300)
-
-
 class DataQualityCalendarGenerateRequest(BaseModel):
     start: date
     end: date
     source_keys: list[str] | None = None
-
-
-class Minute5MonitorRequest(BaseModel):
-    trade_date: date | None = None
-    interval_seconds: int = Field(default=60, ge=30, le=3600)
-    limit: int = Field(default=0, ge=0)
-    include_st: bool = False
-
-
-class QuoteSnapshotMonitorRequest(BaseModel):
-    interval_seconds: int = Field(default=10, ge=10, le=3600)
-    limit: int = Field(default=0, ge=0)
-    include_st: bool = False
-    chunk_size: int = Field(default=850, ge=50, le=1000)
-    timeout_seconds: int = Field(default=8, ge=3, le=60)
 
 
 class BuildClickHouseDatasetRequest(BaseModel):
@@ -267,7 +180,6 @@ def create_app(
     fund_tail_opportunity_refresher: FundTailOpportunityRefresher | None = None,
     fund_tail_metadata_lookup_runner=lookup_fund_metadata,
     minute5_sync_runner=sync_clickhouse_minute5_kline,
-    minute5_invalid_repair_runner=sync_clickhouse_minute5_history_window,
     minute5_monitor_session_checker=None,
     auto_start_minute5_monitor: bool = False,
     minute5_auto_interval_seconds: int = 60,
@@ -285,10 +197,9 @@ def create_app(
     data_ops_interval_seconds: int = 60,
     data_ops_maintenance_runner=None,
     data_ops_repository=None,
-    mootdx_daily_gap_repair_runner=sync_mootdx_offline_data,
-    mootdx_daily_gap_verify_runner=verify_mootdx_daily_gaps,
     mootdx_monitor_service=None,
     mootdx_quality_service=None,
+    research_adjustment_refresh_audit_service=None,
     data_quality_calendar_service=None,
     minute5_quality_service=None,
     clickhouse_dataset_builder=build_clickhouse_research_dataset,
@@ -305,39 +216,7 @@ def create_app(
     stock_readiness_repair_runner=run_readiness_repair,
 ) -> FastAPI:
     """Create a configured FastAPI app."""
-    @asynccontextmanager
-    async def lifespan(application: FastAPI):
-        if application.state.auto_start_minute5_monitor:
-            application.state.minute5_monitor.start(
-                Minute5MonitorConfig(
-                    trade_date=None,
-                    interval_seconds=application.state.minute5_auto_interval_seconds,
-                    limit=0,
-                    include_st=False,
-                ),
-                mode="auto",
-            )
-        if application.state.auto_start_quote_snapshot_monitor:
-            application.state.quote_snapshot_monitor.start(
-                QuoteSnapshotMonitorConfig(
-                    interval_seconds=application.state.quote_snapshot_interval_seconds,
-                    limit=0,
-                    include_st=False,
-                    chunk_size=850,
-                    timeout_seconds=8,
-                ),
-                mode="auto",
-            )
-        if application.state.auto_start_data_ops_scheduler:
-            application.state.data_ops_scheduler.start()
-        try:
-            yield
-        finally:
-            application.state.data_ops_scheduler.stop()
-            application.state.quote_snapshot_monitor.stop()
-            application.state.minute5_monitor.stop()
-
-    app = FastAPI(title="A-Share Quant Dashboard API", lifespan=lifespan)
+    app = FastAPI(title="A-Share Quant Dashboard API")
     store = JobStore(db_path)
     store.mark_running_jobs_interrupted("服务重启，任务进程已中断")
     datasets = DatasetService(dataset_root)
@@ -374,7 +253,6 @@ def create_app(
         else _default_fund_tail_repository(fund_tail_data_dir)
     )
     app.state.minute5_sync_runner = minute5_sync_runner
-    app.state.minute5_invalid_repair_runner = minute5_invalid_repair_runner
     app.state.quote_snapshot_sync_runner = quote_snapshot_sync_runner
     app.state.data_status_runner = data_status_runner
     app.state.stock_list_runner = stock_list_runner
@@ -394,49 +272,15 @@ def create_app(
     app.state.stock_readiness_client = stock_readiness_client
     app.state.stock_readiness_snapshot_runner = stock_readiness_snapshot_runner
     app.state.stock_readiness_repair_runner = stock_readiness_repair_runner
-    app.state.minute5_monitor = Minute5UpdateMonitor(
-        runner=app.state.minute5_sync_runner,
-        session_checker=minute5_monitor_session_checker,
-    )
-    app.state.auto_start_minute5_monitor = auto_start_minute5_monitor
-    app.state.minute5_auto_interval_seconds = minute5_auto_interval_seconds
-    app.state.quote_snapshot_monitor = QuoteSnapshotMonitor(
-        runner=app.state.quote_snapshot_sync_runner,
-        session_checker=quote_snapshot_session_checker,
-    )
-    app.state.auto_start_quote_snapshot_monitor = auto_start_quote_snapshot_monitor
-    app.state.quote_snapshot_interval_seconds = quote_snapshot_interval_seconds
-    app.state.auto_start_data_ops_scheduler = auto_start_data_ops_scheduler
     app.state.data_ops_repository = data_ops_repository or ClickHouseDataOpsRepository()
-    app.state.mootdx_daily_gap_repair_runner = mootdx_daily_gap_repair_runner
-    app.state.mootdx_daily_gap_verify_runner = mootdx_daily_gap_verify_runner
     app.state.mootdx_monitor_service = mootdx_monitor_service or MootdxMonitorService(repository=app.state.data_ops_repository)
-    app.state.mootdx_quality_service = mootdx_quality_service or MootdxQualityService(job_store=store)
+    app.state.mootdx_quality_service = mootdx_quality_service or MootdxQualityService(legacy_job_store=store)
+    app.state.research_adjustment_refresh_audit_service = research_adjustment_refresh_audit_service or ResearchAdjustmentRefreshAuditService()
     app.state.data_quality_calendar = data_quality_calendar_service or DataQualityCalendarService()
     app.state.minute5_quality = minute5_quality_service or Minute5QualityService()
-
-    def _auto_data_maintenance() -> dict[str, Any]:
-        payload = DailyMaintenanceRequest(run_strategy_review=False)
-        job = store.create_job("daily_maintenance", {"auto": True, **payload.model_dump(mode="json")})
-        _run_daily_maintenance_job(
-            store,
-            app.state.minute5_sync_runner,
-            app.state.data_status_runner,
-            app.state.tail_live_runner,
-            app.state.tail_signal_repository,
-            job.id,
-            payload,
-            daily_repair_runner=app.state.daily_repair_runner,
-            index_daily_sync_runner=app.state.index_daily_sync_runner,
-            quality_snapshot_writer=app.state.quality_snapshot_writer,
-        )
-        completed = store.get_job(job.id)
-        return completed.to_dict() if completed is not None else {"job_id": job.id, "status": "missing"}
-
-    app.state.data_ops_scheduler = DataOpsScheduler(
-        maintenance_runner=data_ops_maintenance_runner or _auto_data_maintenance,
-        config=DataOpsSchedulerConfig(interval_seconds=data_ops_interval_seconds),
-    )
+    app.include_router(data_ops_router)
+    app.include_router(mootdx_router)
+    app.include_router(research_adjustment_router)
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
@@ -555,54 +399,34 @@ def create_app(
         return app.state.minute5_quality.backfill_plan(start=start, end=end, limit=limit)
 
     @app.post("/api/data/minute5-quality/repair-invalid")
-    def create_minute5_invalid_repair(
-        payload: Minute5InvalidRepairRequest,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, str]:
-        job = store.create_job("minute5_invalid_repair", payload.model_dump(mode="json"))
-        if app.state.run_jobs_inline:
-            _run_minute5_invalid_repair_job(
-                store,
-                app.state.minute5_quality,
-                app.state.minute5_invalid_repair_runner,
-                job.id,
-                payload,
-            )
-        else:
-            background_tasks.add_task(
-                _run_minute5_invalid_repair_job,
-                store,
-                app.state.minute5_quality,
-                app.state.minute5_invalid_repair_runner,
-                job.id,
-                payload,
-            )
-        return {"job_id": job.id}
+    def create_minute5_invalid_repair(payload: Minute5InvalidRepairRequest) -> dict[str, Any]:
+        request_id = _request_data_ops_manual_run(
+            app.state.data_ops_repository,
+            "minute5_quality_repair",
+            _validated_manual_override("minute5_quality_repair", {
+                "repair_kind": "invalid",
+                **payload.model_dump(mode="json", exclude_none=True),
+            }),
+        )
+        response: dict[str, Any] = {"task_key": "minute5_quality_repair", "manual_trigger": True}
+        if request_id is not None:
+            response["request_id"] = request_id
+        return response
 
     @app.post("/api/data/minute5-quality/repair-missing")
-    def create_minute5_missing_repair(
-        payload: Minute5MissingRepairRequest,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, str]:
-        job = store.create_job("minute5_missing_repair", payload.model_dump(mode="json"))
-        if app.state.run_jobs_inline:
-            _run_minute5_missing_repair_job(
-                store,
-                app.state.minute5_quality,
-                app.state.minute5_invalid_repair_runner,
-                job.id,
-                payload,
-            )
-        else:
-            background_tasks.add_task(
-                _run_minute5_missing_repair_job,
-                store,
-                app.state.minute5_quality,
-                app.state.minute5_invalid_repair_runner,
-                job.id,
-                payload,
-            )
-        return {"job_id": job.id}
+    def create_minute5_missing_repair(payload: Minute5MissingRepairRequest) -> dict[str, Any]:
+        request_id = _request_data_ops_manual_run(
+            app.state.data_ops_repository,
+            "minute5_quality_repair",
+            _validated_manual_override("minute5_quality_repair", {
+                "repair_kind": "missing",
+                **payload.model_dump(mode="json", exclude_none=True),
+            }),
+        )
+        response: dict[str, Any] = {"task_key": "minute5_quality_repair", "manual_trigger": True}
+        if request_id is not None:
+            response["request_id"] = request_id
+        return response
 
     @app.get("/api/stocks")
     def list_stocks() -> dict[str, Any]:
@@ -703,48 +527,25 @@ def create_app(
         task_statuses = _safe_data_ops_task_statuses(app.state.data_ops_repository)
         report = build_data_reliability_report(
             status=status,
-            minute5_monitor=app.state.minute5_monitor.status(),
-            quote_monitor=app.state.quote_snapshot_monitor.status(),
-            scheduler=app.state.data_ops_scheduler.status(),
+            minute5_monitor={},
+            quote_monitor={},
+            scheduler={},
             repair_plan=repair_plan,
             data_ops_tasks=task_statuses,
         )
         return {**report, "data_status": status, "repair_plan": repair_plan}
 
     @app.post("/api/data/health-repair")
-    def create_data_health_repair(
-        payload: DataHealthRepairRequest,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, Any]:
-        job = store.create_job("data_health_repair", payload.model_dump(mode="json"))
-
-        if app.state.run_jobs_inline:
-            _run_data_health_repair_job(
-                store,
-                app.state.minute5_sync_runner,
-                app.state.quote_snapshot_sync_runner,
-                app.state.data_status_runner,
-                job.id,
-                payload,
-                daily_repair_runner=app.state.daily_repair_runner,
-                quality_snapshot_writer=app.state.quality_snapshot_writer,
-                quote_rollup_optimizer=app.state.quote_rollup_optimizer,
-            )
-        else:
-            background_tasks.add_task(
-                _run_data_health_repair_job,
-                store,
-                app.state.minute5_sync_runner,
-                app.state.quote_snapshot_sync_runner,
-                app.state.data_status_runner,
-                job.id,
-                payload,
-                daily_repair_runner=app.state.daily_repair_runner,
-                quality_snapshot_writer=app.state.quality_snapshot_writer,
-                quote_rollup_optimizer=app.state.quote_rollup_optimizer,
-            )
-
-        return {"job_id": job.id}
+    def create_data_health_repair(payload: DataHealthRepairRequest) -> dict[str, Any]:
+        request_id = _request_data_ops_manual_run(
+            app.state.data_ops_repository,
+            "data_health_repair",
+            _validated_manual_override("data_health_repair", payload.model_dump(mode="json", exclude_none=True)),
+        )
+        response: dict[str, Any] = {"task_key": "data_health_repair", "manual_trigger": True}
+        if request_id is not None:
+            response["request_id"] = request_id
+        return response
 
     @app.get("/api/stocks/{symbol}/trend")
     def get_stock_trend(
@@ -767,295 +568,6 @@ def create_app(
     @app.get("/api/watchlist-monitor/config")
     def get_watchlist_monitor_config() -> dict[str, Any]:
         return app.state.watchlist_config_runner()
-
-    @app.post("/api/data/sync-minute5")
-    def create_minute5_sync(
-        payload: SyncMinute5Request,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, Any]:
-        job = store.create_job("minute5_sync", payload.model_dump(mode="json"))
-
-        if app.state.run_jobs_inline:
-            _run_minute5_sync_job(
-                store,
-                app.state.minute5_sync_runner,
-                app.state.data_status_runner,
-                job.id,
-                payload,
-            )
-        else:
-            background_tasks.add_task(
-                _run_minute5_sync_job,
-                store,
-                app.state.minute5_sync_runner,
-                app.state.data_status_runner,
-                job.id,
-                payload,
-            )
-
-        return {"job_id": job.id}
-
-    @app.get("/api/data/minute5-monitor")
-    def get_minute5_monitor_status() -> dict[str, Any]:
-        return app.state.minute5_monitor.status()
-
-    @app.post("/api/data/minute5-monitor/start")
-    def start_minute5_monitor(payload: Minute5MonitorRequest) -> dict[str, Any]:
-        config = Minute5MonitorConfig(
-            trade_date=payload.trade_date,
-            interval_seconds=payload.interval_seconds,
-            limit=payload.limit,
-            include_st=payload.include_st,
-        )
-        return app.state.minute5_monitor.start(
-            config,
-            run_first_cycle_inline=app.state.run_jobs_inline,
-        )
-
-    @app.post("/api/data/minute5-monitor/stop")
-    def stop_minute5_monitor() -> dict[str, Any]:
-        return app.state.minute5_monitor.stop()
-
-    @app.get("/api/data/quote-snapshot-monitor")
-    def get_quote_snapshot_monitor_status() -> dict[str, Any]:
-        return app.state.quote_snapshot_monitor.status()
-
-    @app.post("/api/data/quote-snapshot-monitor/start")
-    def start_quote_snapshot_monitor(payload: QuoteSnapshotMonitorRequest) -> dict[str, Any]:
-        config = QuoteSnapshotMonitorConfig(
-            interval_seconds=payload.interval_seconds,
-            limit=payload.limit,
-            include_st=payload.include_st,
-            chunk_size=payload.chunk_size,
-            timeout_seconds=payload.timeout_seconds,
-        )
-        return app.state.quote_snapshot_monitor.start(
-            config,
-            run_first_cycle_inline=app.state.run_jobs_inline,
-        )
-
-    @app.post("/api/data/quote-snapshot-monitor/stop")
-    def stop_quote_snapshot_monitor() -> dict[str, Any]:
-        return app.state.quote_snapshot_monitor.stop()
-
-    @app.get("/api/data/ops-tasks")
-    def get_data_ops_tasks() -> dict[str, Any]:
-        repository = app.state.data_ops_repository
-        repository.ensure_tables()
-        repository.seed_default_configs()
-        return {"items": [_data_ops_status_item(status) for status in repository.list_task_statuses()]}
-
-    @app.put("/api/data/ops-tasks/{task_key}/config")
-    def update_data_ops_task_config(task_key: str, payload: DataOpsTaskConfigRequest) -> dict[str, Any]:
-        repository = app.state.data_ops_repository
-        configs = {config.task_key: config for config in repository.list_task_configs()}
-        if task_key not in configs:
-            raise HTTPException(status_code=404, detail="Data ops task not found")
-        existing = configs[task_key]
-        schedule_config = dict(payload.schedule_config)
-        if task_key == "stock_universe_profile_refresh":
-            current_rules = {key: existing.schedule_config.get(key) for key in _STOCK_UNIVERSE_RULE_KEYS}
-            next_rules = {key: schedule_config.get(key) for key in _STOCK_UNIVERSE_RULE_KEYS}
-            current_version = max(1, int(existing.schedule_config.get("rule_version") or 1))
-            schedule_config["rule_version"] = current_version + 1 if current_rules != next_rules else current_version
-        repository.upsert_task_config(
-            DataOpsTaskConfig(
-                task_key=task_key,
-                enabled=payload.enabled,
-                schedule_kind=payload.schedule_kind,
-                schedule_config=schedule_config,
-                max_runtime_seconds=payload.max_runtime_seconds,
-                stale_after_seconds=payload.stale_after_seconds,
-                manual_trigger=existing.manual_trigger,
-                manual_triggered_at=existing.manual_triggered_at,
-            )
-        )
-        statuses = {status.task_key: status for status in repository.list_task_statuses()}
-        return {"item": _data_ops_status_item(statuses[task_key])}
-
-    @app.post("/api/data/ops-tasks/{task_key}/run-once")
-    def run_data_ops_task_once(task_key: str) -> dict[str, Any]:
-        repository = app.state.data_ops_repository
-        if task_key not in {config.task_key for config in repository.list_task_configs()}:
-            raise HTTPException(status_code=404, detail="Data ops task not found")
-        repository.request_manual_run(task_key)
-        return {"task_key": task_key, "manual_trigger": True}
-
-    @app.get("/api/data/mootdx/monitor")
-    def get_mootdx_monitor(audit_limit: int = 50) -> dict[str, Any]:
-        return app.state.mootdx_monitor_service.snapshot(audit_limit=audit_limit)
-
-    @app.get("/api/data/mootdx/monitor/audits/{run_id}")
-    def get_mootdx_monitor_audit(run_id: str) -> dict[str, Any]:
-        item = app.state.mootdx_monitor_service.audit_detail(run_id)
-        if item is None:
-            raise HTTPException(status_code=404, detail="Mootdx audit not found")
-        return {"item": item}
-
-    @app.get("/api/data/mootdx/catalog-quality")
-    def get_mootdx_catalog_quality(event_limit: int = 200) -> dict[str, Any]:
-        return app.state.mootdx_quality_service.catalog_quality(event_limit=event_limit)
-
-    @app.get("/api/data/mootdx/catalog-quality/events")
-    def get_mootdx_catalog_change_events(
-        event_date: date | None = None,
-        event_type: str | None = None,
-        limit: int = 500,
-    ) -> dict[str, Any]:
-        return {"items": app.state.mootdx_quality_service.catalog_change_events(
-            event_date=event_date,
-            event_type=event_type,
-            limit=limit,
-        )}
-
-    @app.post("/api/data/mootdx/catalog-quality/universe-profiles")
-    def get_mootdx_universe_profiles(payload: MootdxUniverseProfileFiltersRequest, limit: int = 100, offset: int = 0) -> dict[str, Any]:
-        return app.state.mootdx_quality_service.universe_profiles(filters=payload.filters, limit=limit, offset=offset)
-
-    @app.get("/api/data/mootdx/daily-quality")
-    def get_mootdx_daily_quality(lookback_days: int = 30, missing_limit: int = 200) -> dict[str, Any]:
-        return app.state.mootdx_quality_service.daily_quality(
-            lookback_days=lookback_days,
-            missing_limit=missing_limit,
-        )
-
-    @app.get("/api/data/mootdx/xdxr-quality")
-    def get_mootdx_xdxr_quality(
-        limit: int = 30,
-        start_date: str | None = None,
-        end_date: str | None = None,
-        status: str | None = None,
-    ) -> dict[str, Any]:
-        if not 1 <= limit <= 100:
-            raise HTTPException(status_code=400, detail="limit must be between 1 and 100")
-        parsed_start_date = _parse_optional_iso_date(start_date, parameter="start_date")
-        parsed_end_date = _parse_optional_iso_date(end_date, parameter="end_date")
-        if parsed_start_date is not None and parsed_end_date is not None and parsed_start_date > parsed_end_date:
-            raise HTTPException(status_code=400, detail="start_date must not be after end_date")
-        if status is not None and status not in _MOOTDX_XDXR_RUN_STATUSES:
-            raise HTTPException(status_code=400, detail="status must be success or failed")
-        return app.state.mootdx_quality_service.xdxr_quality(
-            limit=limit,
-            start_date=parsed_start_date,
-            end_date=parsed_end_date,
-            status=status,
-        )
-
-    @app.get("/api/data/mootdx/xdxr-quality/runs/{run_id}")
-    def get_mootdx_xdxr_quality_run_detail(
-        run_id: str,
-        status: str | None = None,
-        limit: int = 500,
-    ) -> dict[str, Any]:
-        if not 1 <= limit <= 1000:
-            raise HTTPException(status_code=400, detail="limit must be between 1 and 1000")
-        if status is not None and status not in _MOOTDX_XDXR_AUDIT_STATUSES:
-            raise HTTPException(status_code=400, detail="status must be success, empty, or error")
-        item = app.state.mootdx_quality_service.xdxr_run_detail(run_id, status=status, limit=limit)
-        if item is None:
-            raise HTTPException(status_code=404, detail="Mootdx XDXR run not found")
-        return {"item": item}
-
-    @app.post("/api/data/mootdx/daily-quality/repair")
-    def create_mootdx_daily_gap_repair(
-        payload: MootdxDailyGapRepairRequest,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, str]:
-        job = store.create_job("mootdx_daily_gap_repair", payload.model_dump(mode="json"))
-        if app.state.run_jobs_inline:
-            _run_mootdx_daily_gap_repair_job(
-                store,
-                app.state.mootdx_daily_gap_repair_runner,
-                job.id,
-                payload,
-            )
-        else:
-            background_tasks.add_task(
-                _run_mootdx_daily_gap_repair_job,
-                store,
-                app.state.mootdx_daily_gap_repair_runner,
-                job.id,
-                payload,
-            )
-        return {"job_id": job.id}
-
-    @app.post("/api/data/mootdx/daily-quality/verify")
-    def create_mootdx_daily_gap_verify(
-        payload: MootdxDailyGapRepairRequest,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, str]:
-        job = store.create_job("mootdx_daily_gap_verify", payload.model_dump(mode="json"))
-        runner = _run_mootdx_daily_gap_verify_job
-        args = (store, app.state.mootdx_daily_gap_verify_runner, job.id, payload)
-        if app.state.run_jobs_inline:
-            runner(*args)
-        else:
-            background_tasks.add_task(runner, *args)
-        return {"job_id": job.id}
-
-    @app.post("/api/data/mootdx/daily-quality/review-no-repair")
-    def review_mootdx_daily_gap_no_repair(payload: MootdxDailyGapReviewRequest) -> dict[str, str]:
-        job = store.create_job("mootdx_daily_gap_review", payload.model_dump(mode="json"))
-        store.update_job(
-            job.id,
-            status="success",
-            result={"decision": "no_repair"},
-            progress=_progress(100, "completed", "已记录人工核验结论"),
-        )
-        return {"job_id": job.id}
-
-    @app.get("/api/data/ops-scheduler")
-    def get_data_ops_scheduler_status() -> dict[str, Any]:
-        return {**app.state.data_ops_scheduler.status(), "deprecated": True}
-
-    @app.post("/api/data/ops-scheduler/start")
-    def start_data_ops_scheduler() -> dict[str, Any]:
-        return app.state.data_ops_scheduler.start()
-
-    @app.post("/api/data/ops-scheduler/stop")
-    def stop_data_ops_scheduler() -> dict[str, Any]:
-        return app.state.data_ops_scheduler.stop()
-
-    @app.post("/api/data/ops-scheduler/run-once")
-    def run_data_ops_scheduler_once() -> dict[str, Any]:
-        return app.state.data_ops_scheduler.run_once(force=True)
-
-    @app.post("/api/data/daily-maintenance")
-    def create_daily_maintenance(
-        payload: DailyMaintenanceRequest,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, Any]:
-        job = store.create_job("daily_maintenance", payload.model_dump(mode="json"))
-
-        if app.state.run_jobs_inline:
-            _run_daily_maintenance_job(
-                store,
-                app.state.minute5_sync_runner,
-                app.state.data_status_runner,
-                app.state.tail_live_runner,
-                app.state.tail_signal_repository,
-                job.id,
-                payload,
-                daily_repair_runner=app.state.daily_repair_runner,
-                index_daily_sync_runner=app.state.index_daily_sync_runner,
-                quality_snapshot_writer=app.state.quality_snapshot_writer,
-            )
-        else:
-            background_tasks.add_task(
-                _run_daily_maintenance_job,
-                store,
-                app.state.minute5_sync_runner,
-                app.state.data_status_runner,
-                app.state.tail_live_runner,
-                app.state.tail_signal_repository,
-                job.id,
-                payload,
-                daily_repair_runner=app.state.daily_repair_runner,
-                index_daily_sync_runner=app.state.index_daily_sync_runner,
-                quality_snapshot_writer=app.state.quality_snapshot_writer,
-            )
-
-        return {"job_id": job.id}
 
     @app.get("/api/fund-tail/universe")
     def get_fund_tail_universe() -> dict[str, Any]:
@@ -1405,7 +917,19 @@ def _promote_tail_model_manifest(model_root: Path, version: str) -> dict[str, An
     return promoted_manifest
 
 
-app = create_app()
+_default_app: FastAPI | None = None
+
+
+def _get_default_app() -> FastAPI:
+    global _default_app
+    if _default_app is None:
+        _default_app = create_app()
+    return _default_app
+
+
+async def app(scope: Any, receive: Any, send: Any) -> None:
+    """Lazy ASGI entrypoint that preserves ``src.web.backend.app:app``."""
+    await _get_default_app()(scope, receive, send)
 
 
 def _run_tail_ml_train_job(
@@ -2062,404 +1586,6 @@ def _run_stock_readiness_repair_job(
     store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "策略数据就绪度回补完成"))
 
 
-def _run_minute5_sync_job(
-    store: JobStore,
-    runner,
-    data_status_runner,
-    job_id: str,
-    payload: SyncMinute5Request,
-) -> None:
-    store.update_job(job_id, status="running", progress=_progress(5, "starting", "5m 分钟线更新启动"))
-    try:
-        sync_result = runner(
-            trade_date=payload.trade_date,
-            limit=payload.limit,
-            symbols=payload.symbols,
-            include_st=payload.include_st,
-            progress=lambda percent, stage, message: store.update_job(
-                job_id,
-                status="running",
-                progress=_progress(percent, stage, message),
-            ),
-        )
-        result = {
-            "sync": sync_result,
-            "status": data_status_runner(),
-        }
-    except Exception as exc:
-        store.update_job(job_id, status="failed", error=str(exc), progress=_progress(100, "failed", "5m 分钟线更新失败"))
-        return
-    store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "5m 分钟线更新完成"))
-
-
-def _run_minute5_invalid_repair_job(
-    store: JobStore,
-    quality_service,
-    repair_runner,
-    job_id: str,
-    payload: Minute5InvalidRepairRequest,
-) -> None:
-    store.update_job(job_id, status="running", progress=_progress(5, "scanning", "扫描异常 5m 分钟线"))
-    try:
-        before = quality_service.invalid_rows(payload.trade_date, limit=payload.limit)
-        before_items = list(before.get("items") or [])
-        requested = {format_symbol(symbol).split(".")[0] for symbol in (payload.symbols or [])}
-        symbols = []
-        for item in before_items:
-            symbol = format_symbol(str(item.get("symbol") or "")).split(".")[0]
-            if not symbol or (requested and symbol not in requested):
-                continue
-            if symbol not in symbols:
-                symbols.append(symbol)
-
-        if not symbols:
-            result = {
-                "trade_date": payload.trade_date.isoformat(),
-                "mode": payload.mode,
-                "symbols": [],
-                "before": before,
-                "delete": None,
-                "sync": None,
-                "after": before,
-            }
-            store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "没有需要修复的异常分钟线"))
-            return
-
-        delete_result = None
-        if payload.mode == "delete_and_refetch":
-            store.update_job(job_id, status="running", progress=_progress(20, "deleting", f"删除 {len(symbols)} 只异常标的当日分钟线"))
-            delete_result = quality_service.delete_symbol_day_rows(payload.trade_date, symbols)
-
-        def _progress_callback(percent, stage, message, **extra):
-            progress = _progress(25 + int(percent * 0.65), stage, message)
-            progress.update(extra)
-            store.update_job(job_id, status="running", progress=progress)
-
-        sync_result = repair_runner(
-            start=payload.trade_date,
-            end=payload.trade_date,
-            limit=0,
-            symbols=symbols,
-            include_st=True,
-            progress=_progress_callback,
-        )
-        store.update_job(job_id, status="running", progress=_progress(92, "verifying", "复查异常分钟线"))
-        after = quality_service.invalid_rows(payload.trade_date, limit=payload.limit)
-        result = {
-            "trade_date": payload.trade_date.isoformat(),
-            "mode": payload.mode,
-            "symbols": symbols,
-            "before": before,
-            "delete": delete_result,
-            "sync": sync_result,
-            "after": after,
-        }
-    except Exception as exc:
-        store.update_job(job_id, status="failed", error=str(exc), progress=_progress(100, "failed", "异常分钟线修复失败"))
-        return
-    store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "异常分钟线修复完成"))
-
-
-def _run_mootdx_daily_gap_repair_job(
-    store: JobStore,
-    runner,
-    job_id: str,
-    payload: MootdxDailyGapRepairRequest,
-) -> None:
-    items = payload.items
-    store.update_job(job_id, status="running", progress=_progress(2, "starting", f"准备回补 {len(items)} 个日线缺口"))
-    results = []
-    try:
-        for index, item in enumerate(items, start=1):
-            start_percent = 5 + int((index - 1) / len(items) * 85)
-            store.update_job(
-                job_id,
-                status="running",
-                progress=_progress(start_percent, "backfilling", f"回补 {item.symbol} {item.start_date} 至 {item.end_date}"),
-            )
-            sync = runner(
-                symbols=[item.symbol],
-                tasks=["stock_kline_daily"],
-                trade_date=item.end_date,
-                daily_mode="backfill",
-                start_date=item.start_date,
-                end_date=item.end_date,
-                recheck_no_data=True,
-                progress=None,
-            )
-            results.append({"item": item.model_dump(mode="json"), "sync": sync})
-            if sync.get("failed"):
-                raise RuntimeError(f"Mootdx 日线回补失败: {sync['failed']}")
-    except Exception as exc:  # noqa: BLE001 - the job record is the operator-facing audit trail.
-        store.update_job(job_id, status="failed", result={"items": results}, error=str(exc), progress=_progress(100, "failed", "日线定向回补失败"))
-        return
-    store.update_job(
-        job_id,
-        status="success",
-        result={"items": results, "requested_items": len(items)},
-        progress=_progress(100, "completed", "日线定向回补完成，请刷新缺口判断复核"),
-    )
-
-
-def _run_mootdx_daily_gap_verify_job(store: JobStore, runner, job_id: str, payload: MootdxDailyGapRepairRequest) -> None:
-    items = payload.items
-    store.update_job(job_id, status="running", progress=_progress(1, "starting", f"准备核验 {len(items)} 个缺口", processed=0, total=len(items)))
-    try:
-        def report(percent: int, stage: str, message: str) -> None:
-            processed = min(len(items), max(0, round(percent / 100 * len(items))))
-            store.update_job(job_id, status="running", progress=_progress(percent, stage, message, processed=processed, total=len(items)))
-        result = runner(items=items, progress=report)
-    except Exception as exc:
-        store.update_job(job_id, status="failed", error=str(exc), progress=_progress(100, "failed", "Baostock 核验失败", processed=0, total=len(items)))
-        return
-    store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "Baostock 核验完成", processed=len(items), total=len(items)))
-
-
-def _run_minute5_missing_repair_job(
-    store: JobStore,
-    quality_service,
-    repair_runner,
-    job_id: str,
-    payload: Minute5MissingRepairRequest,
-) -> None:
-    store.update_job(job_id, status="running", progress=_progress(5, "scanning", "扫描缺口 5m 分钟线"))
-    try:
-        before = quality_service.missing_symbols(payload.trade_date, limit=payload.limit)
-        before_items = list(before.get("items") or [])
-        requested = {format_symbol(symbol).split(".")[0] for symbol in (payload.symbols or [])}
-        symbols = []
-        for item in before_items:
-            symbol = format_symbol(str(item.get("symbol") or "")).split(".")[0]
-            if not symbol or (requested and symbol not in requested):
-                continue
-            if symbol not in symbols:
-                symbols.append(symbol)
-
-        if not symbols:
-            result = {
-                "trade_date": payload.trade_date.isoformat(),
-                "symbols": [],
-                "before": before,
-                "sync": None,
-                "after": before,
-            }
-            store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "没有需要回补的缺口分钟线"))
-            return
-
-        sync_result = repair_runner(
-            start=payload.trade_date,
-            end=payload.trade_date,
-            limit=0,
-            symbols=symbols,
-            include_st=True,
-            progress=lambda percent, stage, message: store.update_job(
-                job_id,
-                status="running",
-                progress=_progress(10 + int(percent * 0.8), stage, message),
-            ),
-        )
-        store.update_job(job_id, status="running", progress=_progress(92, "verifying", "复查缺口分钟线"))
-        after = quality_service.missing_symbols(payload.trade_date, limit=payload.limit)
-        result = {
-            "trade_date": payload.trade_date.isoformat(),
-            "symbols": symbols,
-            "before": before,
-            "sync": sync_result,
-            "after": after,
-        }
-    except Exception as exc:
-        store.update_job(job_id, status="failed", error=str(exc), progress=_progress(100, "failed", "缺口分钟线回补失败"))
-        return
-    store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "缺口分钟线回补完成"))
-
-
-def _run_data_health_repair_job(
-    store: JobStore,
-    minute5_runner,
-    quote_snapshot_runner,
-    data_status_runner,
-    job_id: str,
-    payload: DataHealthRepairRequest,
-    *,
-    daily_repair_runner=None,
-    quality_snapshot_writer=None,
-    quote_rollup_optimizer=None,
-) -> None:
-    store.update_job(job_id, status="running", progress=_progress(5, "planning", "生成数据健康修复计划"))
-    try:
-        before_status = data_status_runner()
-        plan = build_data_health_repair_plan(before_status)
-        requested = set(payload.action_keys or [])
-        repairs = []
-        skipped = []
-        auto_actions = [
-            action for action in plan["actions"]
-            if action.get("auto_repair")
-            and action.get("key") != "quality_snapshot"
-            and (not requested or action["key"] in requested)
-        ]
-        wants_quality_snapshot = quality_snapshot_writer is not None and bool(auto_actions)
-        total = max(1, len(auto_actions))
-
-        for index, action in enumerate(auto_actions, start=1):
-            key = str(action["key"])
-            base_percent = 10 + int((index - 1) / total * 75)
-            store.update_job(job_id, status="running", progress=_progress(base_percent, key, str(action["title"])))
-            if key == "minute5_sync":
-                trade_date = _parse_optional_date(action.get("trade_date"))
-                if trade_date is None:
-                    skipped.append({"key": key, "reason": "缺少可修复的 5m 交易日"})
-                    continue
-                result = minute5_runner(
-                    trade_date=trade_date,
-                    limit=0,
-                    symbols=action.get("symbols") or None,
-                    include_st=False,
-                    progress=lambda percent, stage, message: store.update_job(
-                        job_id,
-                        status="running",
-                        progress=_progress(min(84, base_percent + int(percent * 0.2)), stage, message),
-                    ),
-                )
-                repairs.append({"key": key, "result": result})
-            elif key == "daily_from_minute5":
-                trade_date = _parse_optional_date(action.get("trade_date"))
-                if trade_date is None or daily_repair_runner is None:
-                    skipped.append({"key": key, "reason": "缺少日线修复器或交易日"})
-                    continue
-                repairs.append({"key": key, "result": daily_repair_runner(trade_date=trade_date)})
-            elif key == "quote_snapshot_sync":
-                result = quote_snapshot_runner(
-                    symbols=None,
-                    limit=0,
-                    include_st=False,
-                    progress=lambda percent, stage, message: store.update_job(
-                        job_id,
-                        status="running",
-                        progress=_progress(min(88, base_percent + int(percent * 0.2)), stage, message),
-                    ),
-                )
-                repairs.append({"key": key, "result": result})
-            elif key == "quote_rollup_optimize":
-                if quote_rollup_optimizer is None:
-                    skipped.append({"key": key, "reason": "缺少快照聚合去重修复器"})
-                    continue
-                repairs.append({"key": key, "result": quote_rollup_optimizer()})
-            else:
-                skipped.append({"key": key, "reason": "未知自动修复动作"})
-
-        after_status = data_status_runner()
-        if wants_quality_snapshot:
-            store.update_job(job_id, status="running", progress=_progress(90, "quality_snapshot", "写入修复后的质量快照"))
-            if quality_snapshot_writer is None:
-                skipped.append({"key": "quality_snapshot", "reason": "缺少质量快照写入器"})
-            else:
-                repairs.append({"key": "quality_snapshot", "result": quality_snapshot_writer(quality=after_status.get("quality"))})
-        result = {
-            "before": before_status,
-            "before_plan": plan,
-            "after": after_status,
-            "after_plan": build_data_health_repair_plan(after_status),
-            "repairs": repairs,
-            "skipped": skipped,
-        }
-    except Exception as exc:
-        store.update_job(job_id, status="failed", error=str(exc), progress=_progress(100, "failed", "数据健康修复失败"))
-        return
-    store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "数据健康修复完成"))
-
-
-def _run_daily_maintenance_job(
-    store: JobStore,
-    minute5_runner,
-    data_status_runner,
-    tail_live_runner,
-    signal_repository,
-    job_id: str,
-    payload: DailyMaintenanceRequest,
-    *,
-    daily_repair_runner=None,
-    index_daily_sync_runner=None,
-    quality_snapshot_writer=None,
-) -> None:
-    store.update_job(job_id, status="running", progress=_progress(5, "checking", "检查 ClickHouse 数据状态"))
-    try:
-        before_status = data_status_runner()
-        trade_date = payload.trade_date or _resolve_trade_date(before_status)
-        store.update_job(job_id, status="running", progress=_progress(20, "minute5_sync", f"补齐 {trade_date.isoformat()} 5m 分钟线"))
-        sync_result = minute5_runner(
-            trade_date=trade_date,
-            limit=0,
-            symbols=None,
-            include_st=False,
-            progress=lambda percent, stage, message: store.update_job(
-                job_id,
-                status="running",
-                progress=_progress(20 + int(percent * 0.5), stage, message),
-            ),
-        )
-        retry_result = None
-        retry_symbols = list(sync_result.get("no_data_symbols") or [])
-        if payload.retry_no_data and retry_symbols:
-            store.update_job(job_id, status="running", progress=_progress(75, "retry", f"重试 {len(retry_symbols)} 个缺失标的"))
-            retry_result = minute5_runner(
-                trade_date=trade_date,
-                limit=0,
-                symbols=retry_symbols,
-                include_st=False,
-                progress=lambda percent, stage, message: store.update_job(
-                    job_id,
-                    status="running",
-                    progress=_progress(75 + int(percent * 0.1), stage, message),
-                ),
-            )
-        daily_repair = None
-        if daily_repair_runner is not None:
-            store.update_job(job_id, status="running", progress=_progress(84, "daily_repair", "用 5m 分钟线修复日线"))
-            daily_repair = daily_repair_runner(trade_date=trade_date)
-        index_daily = None
-        if _should_run_index_daily_sync(index_daily_sync_runner, before_status):
-            start = trade_date - timedelta(days=6)
-            store.update_job(job_id, status="running", progress=_progress(86, "index_daily", "补齐指数日线"))
-            index_daily = index_daily_sync_runner(start=start, end=trade_date)
-        after_status = data_status_runner()
-        health_snapshot = None
-        if _should_write_quality_snapshot(quality_snapshot_writer, after_status):
-            store.update_job(job_id, status="running", progress=_progress(88, "quality_snapshot", "写入数据质量快照"))
-            health_snapshot = quality_snapshot_writer(quality=after_status.get("quality"))
-        strategy_review = None
-        if payload.run_strategy_review:
-            store.update_job(job_id, status="running", progress=_progress(90, "strategy_review", "复核尾盘策略链路"))
-            strategy_review = _run_strategy_review(
-                tail_live_runner=tail_live_runner,
-                signal_repository=signal_repository,
-                job_id=job_id,
-                trade_date=trade_date,
-                payload=payload,
-                progress=lambda percent, stage, message: store.update_job(
-                    job_id,
-                    status="running",
-                    progress=_progress(min(99, 90 + int(percent * 0.09)), stage, message),
-                ),
-            )
-        result = {
-            "trade_date": trade_date.isoformat(),
-            "before_status": before_status,
-            "sync": sync_result,
-            "retry": retry_result,
-            "daily_repair": daily_repair,
-            "index_daily": index_daily,
-            "health_snapshot": health_snapshot,
-            "after_status": after_status,
-            "verification": _maintenance_verification(after_status),
-            "strategy_review": strategy_review,
-        }
-    except Exception as exc:
-        store.update_job(job_id, status="failed", error=str(exc), progress=_progress(100, "failed", "日常维护失败"))
-        return
-    store.update_job(job_id, status="success", result=result, progress=_progress(100, "completed", "日常维护完成"))
-
-
 def _run_clickhouse_dataset_build_job(
     store: JobStore,
     builder,
@@ -2566,30 +1692,6 @@ def _safe_data_ops_task_statuses(repository) -> list[dict[str, Any]]:
         return [_data_ops_status_item(status) for status in repository.list_task_statuses()]
     except Exception as exc:  # noqa: BLE001 - dashboard should still show data health when task store is unavailable.
         return [{"task_key": "data_ops", "enabled": False, "status": "unavailable", "last_error": str(exc)}]
-
-
-def _data_ops_status_item(status) -> dict[str, Any]:
-    return {
-        "task_key": status.task_key,
-        "enabled": status.enabled,
-        "status": status.status,
-        "schedule_kind": status.schedule_kind,
-        "schedule_config": status.schedule_config,
-        "max_runtime_seconds": status.max_runtime_seconds,
-        "stale_after_seconds": status.stale_after_seconds,
-        "last_started_at": _iso_or_none(status.last_started_at),
-        "last_finished_at": _iso_or_none(status.last_finished_at),
-        "next_run_at": _iso_or_none(status.next_run_at),
-        "last_result": status.last_result or {},
-        "last_error": status.last_error or "",
-        "heartbeat_at": _iso_or_none(status.heartbeat_at),
-        "runner_id": status.runner_id,
-        "progress_percent": status.progress_percent,
-        "progress_stage": status.progress_stage,
-        "progress_message": status.progress_message,
-        "progress_processed": status.progress_processed,
-        "progress_total": status.progress_total,
-    }
 
 
 def _iso_or_none(value) -> str | None:

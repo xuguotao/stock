@@ -26,6 +26,23 @@ export interface JobsResponse {
   items: JobRecord[]
 }
 
+export interface DataOpsManualRequestLifecycle {
+  request: {
+    request_id: string
+    task_key: string
+    params: Record<string, unknown>
+    requested_at: string
+    status: JobStatus
+    claimed_by: string | null
+    claimed_at: string | null
+    run_id: string | null
+    consumed_at: string | null
+    error: string
+  }
+  run: { run_id: string; task_key: string; status: JobStatus; started_at: string; finished_at: string | null; duration_seconds: number; result: Record<string, unknown>; error: string } | null
+  heartbeat: { runner_id: string; task_key: string; heartbeat_at: string; status: string; message: string } | null
+}
+
 export interface TailBacktestPayload {
   start: string
   end: string
@@ -295,10 +312,6 @@ export interface DataHealthRepairPlan {
   actions: DataHealthRepairAction[]
 }
 
-export interface DataHealthRepairPayload {
-  action_keys?: string[] | null
-}
-
 export interface DataReliabilityRow {
   key: string
   name: string
@@ -480,19 +493,6 @@ export interface Minute5QualityBackfillPlan {
   items: Minute5QualityBackfillPlanItem[]
 }
 
-export interface Minute5InvalidRepairPayload {
-  trade_date: string
-  symbols?: string[] | null
-  mode?: 'refetch' | 'delete_and_refetch'
-  limit?: number
-}
-
-export interface Minute5MissingRepairPayload {
-  trade_date: string
-  symbols?: string[] | null
-  limit?: number
-}
-
 export interface TailMlAuditResponse {
   status: string
   as_of: string
@@ -604,13 +604,6 @@ export interface TailMlTrainPayload {
   validation_days?: number
   top_n?: number
   symbols?: string[]
-}
-
-export interface Minute5SyncPayload {
-  trade_date: string
-  limit?: number
-  symbols?: string[] | null
-  include_st?: boolean
 }
 
 export interface Minute5MonitorPayload {
@@ -911,12 +904,31 @@ export interface MootdxXdxrRunDetail {
   }>
 }
 
-export interface DailyMaintenancePayload {
-  trade_date?: string | null
-  retry_no_data?: boolean
-  run_strategy_review?: boolean
-  strategy_limit?: number
-  strategy_top_n?: number
+export type ResearchAdjustmentRefreshDecision = 'published' | 'noop' | 'blocked' | 'failed'
+
+export interface ResearchAdjustmentRefreshAudit {
+  refresh_id: string
+  attempted_at: string | null
+  previous_run_id: string | null
+  previous_input_ingest_seq: number
+  decision: ResearchAdjustmentRefreshDecision | string
+  block_reason: string
+  upstream_status: Record<string, unknown>
+  upstream_status_json: string
+  published_run_id: string | null
+  details: Record<string, unknown>
+  details_json: string
+}
+
+export interface ResearchAdjustmentRefreshAuditDetail extends ResearchAdjustmentRefreshAudit {
+  published_run: {
+    run_id: string
+    formula_version: string
+    status: string
+    published_at: string | null
+    input_watermark: string | null
+    input_ingest_seq: number | null
+  } | null
 }
 
 export interface BuildClickHouseDatasetPayload {
@@ -1462,30 +1474,6 @@ export const api = {
       body: JSON.stringify(payload)
     })
   },
-  syncMinute5(payload: Minute5SyncPayload) {
-    return request<BacktestSubmitResponse>('/api/data/sync-minute5', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
-  },
-  getMinute5Monitor() {
-    return request<Minute5MonitorStatus>('/api/data/minute5-monitor')
-  },
-  startMinute5Monitor(payload: Minute5MonitorPayload) {
-    return request<Minute5MonitorStatus>('/api/data/minute5-monitor/start', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
-  },
-  stopMinute5Monitor() {
-    return request<Minute5MonitorStatus>('/api/data/minute5-monitor/stop', { method: 'POST' })
-  },
-  getQuoteSnapshotMonitor() {
-    return request<QuoteSnapshotMonitorStatus>('/api/data/quote-snapshot-monitor')
-  },
-  getDataOpsScheduler() {
-    return request<DataOpsSchedulerStatus>('/api/data/ops-scheduler')
-  },
   getDataOpsTasks() {
     return request<DataOpsTasksResponse>('/api/data/ops-tasks')
   },
@@ -1528,14 +1516,27 @@ export const api = {
     const suffix = query.size ? `?${query}` : ''
     return request<{ item: MootdxXdxrRunDetail }>(`/api/data/mootdx/xdxr-quality/runs/${encodeURIComponent(runId)}${suffix}`)
   },
-  createMootdxDailyGapRepair(items: Array<{ symbol: string; start_date: string; end_date: string; evidence: string }>) {
-    return request<{ job_id: string }>('/api/data/mootdx/daily-quality/repair', { method: 'POST', body: JSON.stringify({ items }) })
+  getResearchAdjustmentRefreshAudits(params: { limit?: number; decision?: ResearchAdjustmentRefreshDecision } = {}) {
+    const query = new URLSearchParams()
+    if (params.limit !== undefined) query.set('limit', String(params.limit))
+    if (params.decision) query.set('decision', params.decision)
+    const suffix = query.size ? `?${query}` : ''
+    return request<{ items: ResearchAdjustmentRefreshAudit[] }>(`/api/data/research-adjustment-refresh-audits${suffix}`)
+  },
+  getResearchAdjustmentRefreshAudit(refreshId: string) {
+    return request<{ item: ResearchAdjustmentRefreshAuditDetail }>(`/api/data/research-adjustment-refresh-audits/${encodeURIComponent(refreshId)}`)
+  },
+  createMootdxDailyGapRepair(items: Array<{ symbol: string; start_date: string; end_date: string; evidence: string; trade_dates?: string[] }>) {
+    return request<{ task_key: string; manual_trigger: boolean; request_id: string }>('/api/data/mootdx/daily-quality/repair', { method: 'POST', body: JSON.stringify({ items }) })
   },
   createMootdxDailyGapVerify(items: Array<{ symbol: string; start_date: string; end_date: string; evidence: string; trade_dates?: string[] }>) {
-    return request<{ job_id: string }>('/api/data/mootdx/daily-quality/verify', { method: 'POST', body: JSON.stringify({ items }) })
+    return request<{ task_key: string; manual_trigger: boolean; request_id: string }>('/api/data/mootdx/daily-quality/verify', { method: 'POST', body: JSON.stringify({ items }) })
   },
   reviewMootdxDailyGapNoRepair(payload: { symbol: string; start_date: string; end_date: string; reason: string }) {
-    return request<{ job_id: string }>('/api/data/mootdx/daily-quality/review-no-repair', { method: 'POST', body: JSON.stringify(payload) })
+    return request<{ task_key: string; manual_trigger: boolean; request_id: string }>('/api/data/mootdx/daily-quality/review-no-repair', { method: 'POST', body: JSON.stringify(payload) })
+  },
+  getDataOpsManualRequest(requestId: string) {
+    return request<DataOpsManualRequestLifecycle>(`/api/data/ops-manual-requests/${encodeURIComponent(requestId)}`)
   },
   updateDataOpsTaskConfig(taskKey: string, payload: DataOpsTaskConfigPayload) {
     return request<{ item: DataOpsTaskStatus }>(`/api/data/ops-tasks/${encodeURIComponent(taskKey)}/config`, {
@@ -1543,9 +1544,10 @@ export const api = {
       body: JSON.stringify(payload)
     })
   },
-  runDataOpsTaskOnce(taskKey: string) {
-    return request<{ task_key: string; manual_trigger: boolean }>(`/api/data/ops-tasks/${encodeURIComponent(taskKey)}/run-once`, {
-      method: 'POST'
+  runDataOpsTaskOnce(taskKey: string, manualOverride: Record<string, unknown> = {}) {
+    return request<{ task_key: string; manual_trigger: boolean; request_id?: string }>(`/api/data/ops-tasks/${encodeURIComponent(taskKey)}/run-once`, {
+      method: 'POST',
+      body: JSON.stringify({ manual_override: manualOverride })
     })
   },
   getDataHealthRepairPlan() {
@@ -1607,39 +1609,6 @@ export const api = {
     const search = new URLSearchParams({ start: params.start, end: params.end })
     if (params.limit) search.set('limit', String(params.limit))
     return request<Minute5QualityBackfillPlan>(`/api/data/minute5-quality/backfill-plan?${search.toString()}`)
-  },
-  repairMinute5InvalidRows(payload: Minute5InvalidRepairPayload) {
-    return request<BacktestSubmitResponse>('/api/data/minute5-quality/repair-invalid', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
-  },
-  repairMinute5MissingRows(payload: Minute5MissingRepairPayload) {
-    return request<BacktestSubmitResponse>('/api/data/minute5-quality/repair-missing', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
-  },
-  repairDataHealth(payload: DataHealthRepairPayload = {}) {
-    return request<BacktestSubmitResponse>('/api/data/health-repair', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
-  },
-  startDataOpsScheduler() {
-    return request<DataOpsSchedulerStatus>('/api/data/ops-scheduler/start', { method: 'POST' })
-  },
-  stopDataOpsScheduler() {
-    return request<DataOpsSchedulerStatus>('/api/data/ops-scheduler/stop', { method: 'POST' })
-  },
-  runDataOpsSchedulerOnce() {
-    return request<DataOpsSchedulerStatus>('/api/data/ops-scheduler/run-once', { method: 'POST' })
-  },
-  runDailyMaintenance(payload: DailyMaintenancePayload = {}) {
-    return request<BacktestSubmitResponse>('/api/data/daily-maintenance', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
   },
   buildClickHouseDataset(payload: BuildClickHouseDatasetPayload) {
     return request<BacktestSubmitResponse>('/api/datasets/build-clickhouse', {

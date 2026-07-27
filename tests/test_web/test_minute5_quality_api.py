@@ -4,6 +4,7 @@ from datetime import date
 
 from fastapi.testclient import TestClient
 
+from src.data_ops.models import DataOpsTaskConfig
 from src.web.backend.app import create_app
 
 
@@ -93,21 +94,39 @@ def test_minute5_quality_api_exposes_summary_days_buckets_sample_and_symbol_bars
     ]
 
 
-def test_minute5_quality_invalid_repair_runs_inline_delete_and_refetch_job(tmp_path) -> None:
-    service = FakeMinute5QualityService()
-    repair_calls = []
+class QueueingDataOpsRepository:
+    def __init__(self) -> None:
+        self.configs = {
+            "minute5_quality_repair": DataOpsTaskConfig(
+                task_key="minute5_quality_repair",
+                enabled=False,
+                schedule_kind="manual",
+            ),
+            "data_health_repair": DataOpsTaskConfig(
+                task_key="data_health_repair",
+                enabled=False,
+                schedule_kind="manual",
+            ),
+        }
+        self.manual_runs: list[tuple[str, dict[str, object] | None]] = []
 
-    def fake_repair(start, end, limit, symbols=None, include_st=False, progress=None):
-        repair_calls.append({"start": start, "end": end, "limit": limit, "symbols": symbols, "include_st": include_st})
-        if progress:
-            progress(80, "fetching", "重新拉取异常分钟线")
-        return {"success": len(symbols or []), "inserted_rows": 48}
+    def list_task_configs(self):
+        return list(self.configs.values())
+
+    def request_manual_run(self, task_key, *, manual_override=None, now=None):
+        self.manual_runs.append((task_key, manual_override))
+        return f"request-{len(self.manual_runs)}"
+
+
+def test_minute5_quality_invalid_repair_queues_runner_task_without_web_job(tmp_path) -> None:
+    service = FakeMinute5QualityService()
+    repository = QueueingDataOpsRepository()
 
     app = create_app(
         db_path=tmp_path / "jobs.json",
         run_jobs_inline=True,
         minute5_quality_service=service,
-        minute5_invalid_repair_runner=fake_repair,
+        data_ops_repository=repository,
     )
     client = TestClient(app)
 
@@ -117,34 +136,23 @@ def test_minute5_quality_invalid_repair_runs_inline_delete_and_refetch_job(tmp_p
     )
 
     assert response.status_code == 200
-    job = client.get(f"/api/jobs/{response.json()['job_id']}").json()
-    assert job["kind"] == "minute5_invalid_repair"
-    assert job["status"] == "success"
-    assert job["result"]["symbols"] == ["000001"]
-    assert job["result"]["delete"]["deleted_symbols"] == ["000001"]
-    assert repair_calls == [{"start": date(2026, 7, 8), "end": date(2026, 7, 8), "limit": 0, "symbols": ["000001"], "include_st": True}]
-    assert service.calls[-3:] == [
-        ("invalid_rows", {"trade_date": date(2026, 7, 8), "limit": 1000}),
-        ("delete_symbol_day_rows", {"trade_date": date(2026, 7, 8), "symbols": ["000001"]}),
-        ("invalid_rows", {"trade_date": date(2026, 7, 8), "limit": 1000}),
-    ]
+    assert response.json() == {"task_key": "minute5_quality_repair", "manual_trigger": True, "request_id": "request-1"}
+    assert repository.manual_runs == [("minute5_quality_repair", {
+        "repair_kind": "invalid", "trade_date": "2026-07-08", "mode": "delete_and_refetch", "limit": 1000,
+    })]
+    assert client.get("/api/jobs").json()["items"] == []
+    assert service.calls == []
 
 
-def test_minute5_quality_missing_repair_runs_inline_history_backfill_job(tmp_path) -> None:
+def test_minute5_quality_missing_repair_queues_runner_task_without_web_job(tmp_path) -> None:
     service = FakeMinute5QualityService()
-    repair_calls = []
-
-    def fake_repair(start, end, limit, symbols=None, include_st=False, progress=None):
-        repair_calls.append({"start": start, "end": end, "limit": limit, "symbols": symbols, "include_st": include_st})
-        if progress:
-            progress(70, "fetching", "回补缺口分钟线")
-        return {"target_symbols": len(symbols or []), "inserted_rows": 96}
+    repository = QueueingDataOpsRepository()
 
     app = create_app(
         db_path=tmp_path / "jobs.json",
         run_jobs_inline=True,
         minute5_quality_service=service,
-        minute5_invalid_repair_runner=fake_repair,
+        data_ops_repository=repository,
     )
     client = TestClient(app)
 
@@ -154,8 +162,29 @@ def test_minute5_quality_missing_repair_runs_inline_history_backfill_job(tmp_pat
     )
 
     assert response.status_code == 200
-    job = client.get(f"/api/jobs/{response.json()['job_id']}").json()
-    assert job["kind"] == "minute5_missing_repair"
-    assert job["status"] == "success"
-    assert job["result"]["symbols"] == ["000002", "000003"]
-    assert repair_calls == [{"start": date(2026, 7, 8), "end": date(2026, 7, 8), "limit": 0, "symbols": ["000002", "000003"], "include_st": True}]
+    assert response.json() == {"task_key": "minute5_quality_repair", "manual_trigger": True, "request_id": "request-1"}
+    assert repository.manual_runs == [("minute5_quality_repair", {
+        "repair_kind": "missing", "trade_date": "2026-07-08", "limit": 50,
+    })]
+    assert client.get("/api/jobs").json()["items"] == []
+    assert service.calls == []
+
+
+def test_minute5_quality_repair_rejects_unknown_fields(tmp_path) -> None:
+    client = TestClient(create_app(db_path=tmp_path / "jobs.json", data_ops_repository=QueueingDataOpsRepository()))
+
+    response = client.post("/api/data/minute5-quality/repair-invalid", json={
+        "trade_date": "2026-07-08", "unexpected": True,
+    })
+
+    assert response.status_code == 422
+
+
+def test_minute5_quality_missing_repair_rejects_unknown_fields(tmp_path) -> None:
+    client = TestClient(create_app(db_path=tmp_path / "jobs.json", data_ops_repository=QueueingDataOpsRepository()))
+
+    response = client.post("/api/data/minute5-quality/repair-missing", json={
+        "trade_date": "2026-07-08", "unexpected": True,
+    })
+
+    assert response.status_code == 422

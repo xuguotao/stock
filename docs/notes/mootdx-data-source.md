@@ -300,7 +300,7 @@ uv run --no-sync python scripts/sync_mootdx_clickhouse.py \
 
 后台导航中的 `Mootdx 数据源` 页面读取同一套 ClickHouse 状态：可编辑启停、调度类型、`schedule_config` JSON、运行上限和失联阈值；也可请求下一轮 runner 手工运行。页面的“运行审计”读取 `mootdx_sync_runs`，健康摘要读取当前 catalog、日线和标的状态表。
 
-页面提交“运行一次”只写入 `manual_trigger`，实际执行仍由独立 runner 完成。部署方式见 `docs/data_ops_runner_deployment.md`。维护组 runner 启动后，三个任务会按后台保存的配置执行：
+页面提交“运行一次”只创建带不可变 `request_id` 的持久化手工请求；实际执行仍由独立 runner 完成。日线质量页的定向回补、Baostock 核验和“确认无需回补”分别使用 `mootdx_daily_gap_repair`、`mootdx_daily_gap_verify`、`mootdx_daily_gap_review`，均由 maintenance runner 消费。Web 仅校验参数、保存请求并按 `request_id` 查询状态，绝不在请求进程内同步或核验。部署方式见 `docs/data_ops_runner_deployment.md`。
 
 ```bash
 TASK_GROUP=maintenance \
@@ -437,7 +437,7 @@ python scripts/probe_mootdx_source.py \
 - `Mootdx 目录质量`：显示当前同步池的市场分布、ST 数量，以及目录的新增、移除、名称/ST/市场变更事件。变更事件只追加保存，首次部署前没有历史事件属于正常情况。
 - `Mootdx 日线质量`：以当前目录的沪深非 ST 标的为预期池，按交易日统计预期数、实际数、缺失数和完整度。上市起始日优先使用 `stocks.list_date`，缺失时回退到该代码在 `mootdx_stock_kline` 的首次日线日期，避免上市前日期被误判为缺失。
 
-日线页面的“提交日线核对”只请求 `mootdx_daily_kline_reconcile` 在下一轮 runner 执行；不在 Web 请求中直接跑同步。可选择 10、30 或 60 个交易日窗口定位历史缺口。
+日线页面不会直接同步。日常缺口核对由 `mootdx_daily_kline_reconcile` 调度；人工定向回补、Baostock 核验和无需回补结论会创建各自的 manual request，等待 maintenance runner 执行。可选择 10、30 或 60 个交易日窗口定位历史缺口。
 
 日线缺口以连续交易日区间归因：
 

@@ -1,10 +1,56 @@
 from __future__ import annotations
 
+import inspect
 from datetime import date, datetime
 from types import SimpleNamespace
 
 import pandas as pd
 import pytest
+
+
+def test_sync_mootdx_offline_data_public_signature_is_stable() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    assert list(inspect.signature(sync_mootdx_offline_data).parameters) == [
+        "client",
+        "source",
+        "baostock_source",
+        "symbols",
+        "trade_date",
+        "frequencies",
+        "tasks",
+        "include_beijing",
+        "limit",
+        "ensure_tables",
+        "recheck_no_data",
+        "daily_mode",
+        "daily_offset",
+        "start_date",
+        "end_date",
+        "daily_reconcile",
+        "progress",
+    ]
+
+
+def test_compatibility_facade_reexports_domain_helpers_from_their_owners() -> None:
+    from src.data.mootdx_clickhouse_sync import (
+        _daily_kline_rows as facade_daily_kline_rows,
+        _insert_rows as facade_insert_rows,
+        _resolve_symbols as facade_resolve_symbols,
+        _safe_frame as facade_safe_frame,
+        _xdxr_rows as facade_xdxr_rows,
+    )
+    from src.data.mootdx_sync.catalog import _resolve_symbols
+    from src.data.mootdx_sync.clickhouse import _insert_rows
+    from src.data.mootdx_sync.common import _safe_frame
+    from src.data.mootdx_sync.kline import _daily_kline_rows
+    from src.data.mootdx_sync.xdxr import _xdxr_rows
+
+    assert facade_resolve_symbols is _resolve_symbols
+    assert facade_daily_kline_rows is _daily_kline_rows
+    assert facade_xdxr_rows is _xdxr_rows
+    assert facade_insert_rows is _insert_rows
+    assert facade_safe_frame is _safe_frame
 
 
 class FakeClickHouse:
@@ -17,6 +63,17 @@ class FakeClickHouse:
         if "insert into" in sql.lower():
             self.inserts.append((sql, params or []))
         return []
+
+
+def test_clickhouse_insert_helper_keeps_xdxr_symbol_audit_shape() -> None:
+    from src.data.mootdx_sync.clickhouse import insert_rows
+
+    client = FakeClickHouse()
+    insert_rows(client, "mootdx_xdxr_symbol_runs", [("run", "000001.SZ")])
+
+    statement, rows = client.inserts[-1]
+    assert "insert into mootdx_xdxr_symbol_runs" in statement.lower()
+    assert rows == [("run", "000001.SZ")]
 
 
 class IngestionSequenceClickHouse(FakeClickHouse):
@@ -45,6 +102,24 @@ class IngestionSequenceClickHouse(FakeClickHouse):
                         latest_by_seq[row[0]] = row
             return [(seq, row[5]) for seq, row in sorted(latest_by_seq.items())]
         return []
+
+
+class FailingDailyWriteClickHouse(IngestionSequenceClickHouse):
+    """Reject only stock daily-bar writes while retaining final run audits."""
+
+    def execute(self, sql: str, params=None):
+        if "insert into mootdx_stock_kline" in sql.lower():
+            raise RuntimeError("stock kline write failed")
+        return super().execute(sql, params)
+
+
+class FailingXdxrVersionWriteClickHouse(IngestionSequenceClickHouse):
+    """Reject XDXR event-version writes while retaining final run audits."""
+
+    def execute(self, sql: str, params=None):
+        if "insert into mootdx_xdxr_event_versions" in sql.lower():
+            raise RuntimeError("xdxr event-version write failed")
+        return super().execute(sql, params)
 
 
 class XdxrVersionClickHouse(IngestionSequenceClickHouse):
@@ -172,6 +247,78 @@ class BaostockBars:
         if self._error:
             raise self._error
         return self._frame.copy()
+
+
+def test_sync_mootdx_offline_data_facade_returns_stable_result_shape() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    result = sync_mootdx_offline_data(
+        client=IngestionSequenceClickHouse(),
+        source=FakeSource(),
+        tasks=["stock_catalog"],
+        ensure_tables=False,
+    )
+
+    assert set(result) == {
+        "run_id",
+        "ingest_seq",
+        "trade_date",
+        "tasks",
+        "symbols",
+        "inserted",
+        "failed",
+        "diagnostics",
+        "duration_seconds",
+    }
+    assert result["tasks"] == ["stock_catalog"]
+
+
+def test_stock_kline_daily_write_failure_records_final_run_audit() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    client = FailingDailyWriteClickHouse()
+    result = sync_mootdx_offline_data(
+        client=client,
+        source=FakeSource(),
+        symbols=["000001.SZ"],
+        trade_date=date(2026, 7, 9),
+        tasks=["stock_kline_daily"],
+        ensure_tables=False,
+    )
+
+    assert "stock_kline_daily" in result["failed"]
+    run_row = next(
+        rows[0]
+        for sql, rows in client.inserts
+        if "insert into mootdx_sync_runs" in sql.lower()
+    )
+    assert run_row[4] == "failed"
+    assert "stock_kline_daily" in run_row[7]
+    assert "stock kline write failed" in run_row[7]
+
+
+def test_xdxr_write_failure_records_final_run_audit() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    client = FailingXdxrVersionWriteClickHouse()
+    result = sync_mootdx_offline_data(
+        client=client,
+        source=FakeSource(),
+        symbols=["000001.SZ"],
+        trade_date=date(2026, 7, 9),
+        tasks=["xdxr"],
+        ensure_tables=False,
+    )
+
+    assert "xdxr" in result["failed"]
+    run_row = next(
+        rows[0]
+        for sql, rows in client.inserts
+        if "insert into mootdx_sync_runs" in sql.lower()
+    )
+    assert run_row[4] == "failed"
+    assert "xdxr" in run_row[7]
+    assert "xdxr event-version write failed" in run_row[7]
 
 
 def test_verify_daily_gaps_only_persists_the_explicit_missing_trading_dates() -> None:
@@ -371,13 +518,14 @@ def test_sync_marks_allocated_sequence_failed_when_symbol_resolution_raises() ->
     assert "catalog unavailable" in ingestion_rows[-1][7]
 
 
-def test_ensure_mootdx_tables_creates_daily_gap_verifications() -> None:
+def test_ensure_mootdx_tables_creates_daily_gap_audits() -> None:
     from src.data.mootdx_clickhouse_sync import ensure_mootdx_tables
 
     client = FakeClickHouse()
     ensure_mootdx_tables(client)
 
     assert any("create table if not exists mootdx_daily_gap_verifications" in sql.lower() for sql in client.sql)
+    assert any("create table if not exists mootdx_daily_gap_reviews" in sql.lower() for sql in client.sql)
 
 
 def test_insert_catalog_rows_uses_explicit_lifecycle_column_order() -> None:

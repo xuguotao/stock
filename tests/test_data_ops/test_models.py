@@ -9,6 +9,7 @@ from src.data_ops.models import (
     DataOpsTaskConfig,
     DataOpsTaskStatus,
     default_task_configs,
+    manual_override_for_task,
     parse_schedule_config,
     serialize_schedule_config,
 )
@@ -26,6 +27,8 @@ def test_default_task_configs_cover_first_runner_tasks() -> None:
         "quality_snapshot",
         "stock_readiness_snapshot",
         "stock_readiness_repair",
+        "minute5_quality_repair",
+        "data_health_repair",
         "research_adjustment_refresh",
         "mootdx_stock_catalog_sync",
         "mootdx_daily_kline_sync",
@@ -33,7 +36,11 @@ def test_default_task_configs_cover_first_runner_tasks() -> None:
         "mootdx_xdxr_sync",
         "stock_universe_profile_refresh",
     ]
-    assert all(config.enabled for config in configs if config.task_key != "stock_readiness_repair")
+    assert all(
+        config.enabled
+        for config in configs
+        if config.task_key not in {"stock_readiness_repair", "minute5_quality_repair", "data_health_repair"}
+    )
     assert next(config for config in configs if config.task_key == "stock_readiness_repair").enabled is False
     quote_snapshot = next(config for config in configs if config.task_key == "quote_snapshot_capture")
     assert quote_snapshot.schedule_config["chunk_size"] == 500
@@ -78,3 +85,12 @@ def test_task_config_round_trips_schedule_config() -> None:
     )
 
     assert config.schedule_config_json == '{"interval_seconds":10}'
+
+
+def test_manual_override_is_task_scoped_and_does_not_replace_schedule() -> None:
+    schedule_config = {"interval_seconds": 60, "manual_override": {"trade_date": "2026-07-22", "include_st": False}}
+
+    override = manual_override_for_task("minute5_intraday_sync", schedule_config)
+
+    assert override == {"trade_date": "2026-07-22", "include_st": False}
+    assert schedule_config["interval_seconds"] == 60

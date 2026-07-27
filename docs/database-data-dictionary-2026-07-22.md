@@ -130,6 +130,12 @@
 
 字段：`verified_at`（核验时间）、`run_id`（任务运行 ID）、`symbol`（证券代码）、`frequency`（频率）、`trade_date`（核验交易日）、`verdict`（结论，如有数据/确无数据/失败）、`source`（核验来源）、`details_json`（诊断详情）。
 
+### `mootdx_daily_gap_reviews`（审计/运行表）
+
+用途：人工确认日线缺口无需回补的追加审计。质量页按 `symbol + start_date + end_date` 的 `decided_at` 最新记录读取；新结论不依赖本地 `jobs.json`。
+
+字段：`decided_at`（决定时间）、`request_id`（手工请求 ID）、`runner_run_id`（data-ops 运行 ID）、`symbol`（证券代码）、`start_date/end_date`（缺口范围）、`decision`（当前为 `no_repair`）、`reason`（人工理由）。
+
 ### `mootdx_catalog_change_events`（审计/运行表）
 
 用途：股票目录新增、移除、ST 状态变化等事件流。
@@ -218,13 +224,19 @@
 
 用途：Data Ops 调度任务配置。
 
-字段：`task_key`（任务键）、`enabled`（是否启用）、`schedule_kind`（调度类别）、`schedule_config`（调度参数 JSON）、`max_runtime_seconds`（最长运行秒数）、`stale_after_seconds`（心跳超时秒数）、`manual_trigger`（是否请求手工触发）、`manual_triggered_at`（请求时间）、`updated_at`（配置更新时间）。
+字段：`task_key`（任务键）、`enabled`（是否启用）、`schedule_kind`（调度类别）、`schedule_config`（调度参数 JSON）、`max_runtime_seconds`（最长运行秒数）、`stale_after_seconds`（心跳超时秒数）、`manual_trigger`（是否存在待消费手工请求的镜像）、`manual_triggered_at`（镜像请求时间）、`manual_request_id`（镜像请求 ID）、`request_version`（严格递增的替换版本）、`updated_at`（配置更新时间）。任务配置不是请求队列，runner 以 `data_ops_manual_requests` 为手工请求事实来源。
+
+### `data_ops_manual_requests`（审计/控制表）
+
+用途：每次 Web 手工触发的不可变请求审计与 runner 消费生命周期；不存业务数据。
+
+字段：`request_id`（请求 ID）、`task_key`（任务键）、`params`（经契约校验后的参数 JSON）、`requested_at`（请求时间）、`status`（`pending/running/success/failed`）、`claimed_by/claimed_at`（单消费者 runner 领取信息）、`run_id`（关联运行 ID）、`consumed_at`（终态时间）、`error`（失败原因）、`request_version`（严格递增的生命周期版本）、`updated_at`（状态更新时间）。日线质量页必须按本表 `request_id` 查询自己的生命周期，不能用任务最新状态替代。
 
 ### `data_ops_task_runs`（审计/运行表）
 
 用途：Data Ops 任务的每次运行记录。
 
-字段：`run_id`（运行 ID）、`task_key`（任务键）、`status`（运行状态）、`started_at/finished_at`（起止时间）、`duration_seconds`（耗时秒数）、`result`（结果 JSON/文本）、`error`（错误信息）。
+字段：`run_id`（运行 ID）、`task_key`（任务键）、`status`（运行状态）、`started_at/finished_at`（起止时间）、`duration_seconds`（耗时秒数）、`result`（结果 JSON/文本）、`error`（错误信息）、`manual_request_id`（关联手工请求 ID，可空）、`request_params`（该次手工请求的受限参数 JSON）。
 
 ### `data_ops_task_heartbeats`（审计/运行表）
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from time import sleep
@@ -14,7 +14,12 @@ from typing import Any, Callable
 from src.data_ops.config import load_data_ops_config
 from src.data_ops.handlers import TaskHandler, build_default_handlers
 from src.data_ops.mootdx_tasks import MOOTDX_TASK_KEYS
-from src.data_ops.models import encode_progress_message
+from src.data_ops.models import (
+    encode_progress_message,
+    canonicalize_manual_override,
+    manual_override_for_task,
+    scheduled_config_without_manual_override,
+)
 from src.data_ops.repository import ClickHouseDataOpsRepository
 from src.data_ops.scheduler import should_run_task
 from src.trading.scheduler import TradingScheduler
@@ -28,6 +33,11 @@ TASK_GROUPS: dict[str, set[str]] = {
         "post_close_maintenance",
         "stock_readiness_snapshot",
         "stock_readiness_repair",
+        "minute5_quality_repair",
+        "data_health_repair",
+        "mootdx_daily_gap_repair",
+        "mootdx_daily_gap_verify",
+        "mootdx_daily_gap_review",
         *MOOTDX_TASK_KEYS,
     },
 }
@@ -65,6 +75,8 @@ class DataOpsRunner:
 
     def run_once(self) -> dict[str, int]:
         self.repository.ensure_tables()
+        if hasattr(self.repository, "assert_request_version_engine_compatibility"):
+            self.repository.assert_request_version_engine_compatibility()
         self.repository.seed_default_configs()
         now = self.clock()
         statuses = {status.task_key: status for status in self.repository.list_task_statuses(now=now)}
@@ -78,20 +90,61 @@ class DataOpsRunner:
                 continue
             if statuses.get(task_config.task_key) and statuses[task_config.task_key].status == "stale":
                 self._mark_stale_interrupted(task_config.task_key, now)
+            handler = self.handlers.get(task_config.task_key)
+            manual_request = None
+            if handler is not None and hasattr(self.repository, "claim_next_manual_request"):
+                manual_request = self.repository.claim_next_manual_request(
+                    task_config.task_key,
+                    self.config.runner_id,
+                    now=now,
+                )
             decision = should_run_task(
-                task_config,
+                replace(task_config, manual_trigger=False),
                 statuses.get(task_config.task_key),
                 now,
                 is_trading_day=self.is_trading_day,
             )
-            if not decision.run:
+            if manual_request is None and not decision.run:
                 skipped += 1
                 continue
-            handler = self.handlers.get(task_config.task_key)
+            if manual_request is None and task_config.manual_trigger:
+                self.repository.write_heartbeat(
+                    self.config.runner_id,
+                    task_config.task_key,
+                    "skipped",
+                    encode_progress_message(
+                        percent=100,
+                        stage="rejected",
+                        message="配置镜像没有对应的持久化手工请求，未执行",
+                    ),
+                    now=now,
+                )
+                skipped += 1
+                continue
             if handler is None:
                 skipped += 1
                 continue
-            run_id = self.repository.start_run(task_config.task_key, self.config.runner_id, now=now)
+            audit_params = (
+                manual_request.params
+                if manual_request is not None
+                else manual_override_for_task(task_config.task_key, task_config.schedule_config)
+                if task_config.manual_trigger
+                else {}
+            )
+            manual_request_id = (
+                manual_request.request_id
+                if manual_request is not None
+                else task_config.manual_request_id
+                if task_config.manual_trigger
+                else None
+            )
+            run_id = self.repository.start_run(
+                task_config.task_key,
+                self.config.runner_id,
+                manual_request_id=manual_request_id,
+                request_params=audit_params,
+                now=now,
+            )
             self.repository.write_heartbeat(
                 self.config.runner_id,
                 task_config.task_key,
@@ -100,9 +153,13 @@ class DataOpsRunner:
                 now=now,
             )
             try:
-                params = dict(task_config.schedule_config)
+                params = scheduled_config_without_manual_override(task_config.schedule_config)
+                if manual_request is not None or task_config.manual_trigger:
+                    params.update(canonicalize_manual_override(audit_params))
                 params["progress"] = self._progress_callback(task_config.task_key)
-                params["manual_trigger"] = task_config.manual_trigger
+                params["manual_trigger"] = manual_request is not None or task_config.manual_trigger
+                params["manual_request_id"] = manual_request_id
+                params["runner_run_id"] = run_id
                 result = handler(params)
             except Exception as exc:  # noqa: BLE001 - failures must be recorded and runner continues.
                 failed += 1
@@ -114,6 +171,14 @@ class DataOpsRunner:
                     encode_progress_message(percent=100, stage="failed", message=str(exc)),
                     now=self.clock(),
                 )
+                if manual_request is not None:
+                    self.repository.complete_manual_request(
+                        manual_request.request_id,
+                        status="failed",
+                        run_id=run_id,
+                        error=str(exc),
+                        now=self.clock(),
+                    )
             else:
                 executed += 1
                 self.repository.finish_run(run_id, "success", result, "", now=self.clock())
@@ -124,8 +189,20 @@ class DataOpsRunner:
                     encode_progress_message(percent=100, stage="completed", message="任务完成"),
                     now=self.clock(),
                 )
-            if task_config.manual_trigger:
-                self.repository.consume_manual_trigger(task_config.task_key, now=self.clock())
+                if manual_request is not None:
+                    self.repository.complete_manual_request(
+                        manual_request.request_id,
+                        status="success",
+                        run_id=run_id,
+                        error="",
+                        now=self.clock(),
+                    )
+            if manual_request is None and task_config.manual_trigger:
+                self.repository.consume_manual_trigger(
+                    task_config.task_key,
+                    manual_request_id=manual_request_id,
+                    now=self.clock(),
+                )
         return {"executed": executed, "failed": failed, "skipped": skipped}
 
     def _matches_task_group(self, task_key: str) -> bool:
