@@ -9,7 +9,7 @@ from time import perf_counter
 from typing import Any, Literal
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.data.clickhouse_minute5_sync import sync_clickhouse_minute5_kline
 from src.data.clickhouse_quote_snapshot_sync import sync_clickhouse_quote_snapshots
@@ -33,7 +33,18 @@ from src.web.backend.backtests import TailBacktestRequest, run_tail_backtest
 from src.web.backend.mootdx_monitor import MootdxMonitorService
 from src.web.backend.mootdx_quality import MootdxQualityService
 from src.web.backend.research_adjustment_refresh_audits import ResearchAdjustmentRefreshAuditService
-from src.data_ops.models import DataOpsTaskConfig
+from src.web.backend.data_ops_api import (
+    DailyMaintenanceRequest,
+    DataHealthRepairRequest,
+    Minute5QualityRepairManualOverrideRequest,
+    SyncMinute5Request,
+    data_ops_status_item as _data_ops_status_item,
+    request_data_ops_manual_run as _request_data_ops_manual_run,
+    validated_manual_override as _validated_manual_override,
+)
+from src.web.backend.data_ops_routes import router as data_ops_router
+from src.web.backend.mootdx_routes import router as mootdx_router
+from src.web.backend.research_adjustment_routes import router as research_adjustment_router
 from src.data_ops.repository import ClickHouseDataOpsRepository
 from src.web.backend.data_quality_calendar import DataQualityCalendarService
 from src.web.backend.minute5_quality import Minute5QualityService
@@ -73,91 +84,9 @@ from src.web.backend.tail_replay_backtest import TailReplayBacktestRequest, run_
 from src.web.backend.watchlist_monitor import get_watchlist_config, get_watchlist_report
 
 TAIL_RESULT_ENRICHMENT_RANK_LIMIT = 300
-_MOOTDX_XDXR_RUN_STATUSES = {"success", "failed"}
-_MOOTDX_XDXR_AUDIT_STATUSES = {"success", "empty", "error"}
-_RESEARCH_ADJUSTMENT_REFRESH_DECISIONS = {"published", "noop", "blocked", "failed"}
-_STOCK_UNIVERSE_RULE_KEYS = (
-    "lookback_days",
-    "min_trading_days",
-    "min_average_amount",
-    "min_listing_age_days",
-    "include_beijing",
-)
-_DATA_HEALTH_REPAIR_ACTION_KEYS = frozenset({
-    "minute5_sync",
-    "daily_from_minute5",
-    "quote_snapshot_sync",
-    "quote_rollup_optimize",
-})
-
-
-def _deprecated_data_ops_endpoint(migration_target: str) -> HTTPException:
-    return HTTPException(
-        status_code=410,
-        detail={
-            "deprecated": True,
-            "migration_target": migration_target,
-            "removal_condition": "前端及已文档化调用方完成 data-ops task API 迁移后移除",
-        },
-    )
-
-
-def _validated_manual_override(task_key: str, manual_override: dict[str, Any]) -> dict[str, Any]:
-    if not manual_override:
-        return {}
-    try:
-        if task_key == "minute5_intraday_sync":
-            return SyncMinute5Request.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
-        if task_key == "quote_snapshot_capture":
-            return QuoteSnapshotManualOverrideRequest.model_validate(manual_override).model_dump(exclude_none=True)
-        if task_key == "minute5_quality_repair":
-            return Minute5QualityRepairManualOverrideRequest.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
-        if task_key == "data_health_repair":
-            return DataHealthRepairRequest.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
-        if task_key in {"mootdx_daily_gap_repair", "mootdx_daily_gap_verify"}:
-            return MootdxDailyGapRepairRequest.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
-        if task_key == "mootdx_daily_gap_review":
-            return MootdxDailyGapReviewRequest.model_validate(manual_override).model_dump(mode="json", exclude_none=True)
-    except ValidationError as exc:
-        raise HTTPException(status_code=422, detail=exc.errors()) from exc
-    if task_key == "post_close_maintenance":
-        raise HTTPException(status_code=422, detail="post_close_maintenance does not accept manual overrides")
-    raise HTTPException(status_code=422, detail=f"{task_key} does not accept manual overrides")
-
-
-def _request_data_ops_manual_run(repository: Any, task_key: str, manual_override: dict[str, Any]) -> str | None:
-    if task_key not in {config.task_key for config in repository.list_task_configs()}:
-        raise HTTPException(status_code=404, detail="Data ops task not found")
-    return repository.request_manual_run(task_key, manual_override=manual_override or None)
-
-
-def _create_mootdx_daily_gap_manual_request(repository: Any, task_key: str, payload: BaseModel) -> dict[str, Any]:
-    params = _validated_manual_override(task_key, payload.model_dump(mode="json", exclude_none=True))
-    request_id = _request_data_ops_manual_run(repository, task_key, params)
-    return {"task_key": task_key, "manual_trigger": True, "request_id": request_id}
-
-
-def _parse_optional_iso_date(value: str | None, *, parameter: str) -> date | None:
-    if value is None:
-        return None
-    try:
-        return date.fromisoformat(value)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=f"{parameter} must be an ISO date") from exc
-
-
 class CreateJobRequest(BaseModel):
     kind: str = Field(min_length=1)
     params: dict[str, Any] = Field(default_factory=dict)
-
-
-class SyncMinute5Request(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    trade_date: date
-    limit: int = Field(default=0, ge=0)
-    symbols: list[str] | None = None
-    include_st: bool = False
 
 
 class Minute5InvalidRepairRequest(BaseModel):
@@ -177,17 +106,6 @@ class Minute5MissingRepairRequest(BaseModel):
     limit: int = Field(default=10000, ge=1, le=10000)
 
 
-class DailyMaintenanceRequest(BaseModel):
-    trade_date: date | None = None
-    retry_no_data: bool = True
-    run_strategy_review: bool = True
-    strategy_limit: int = Field(default=500, ge=1)
-    strategy_top_n: int = Field(default=10, ge=1)
-    strategy_universe: str = "default"
-    bars_cache_dir: str = "data/cache/bars"
-    output_dir: str = "reports/tail_session"
-
-
 class TailModelTrainRequest(BaseModel):
     start: date
     end: date
@@ -198,126 +116,10 @@ class TailModelTrainRequest(BaseModel):
     symbols: list[str] | None = None
 
 
-class DataHealthRepairRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    action_keys: list[str] | None = Field(default=None, max_length=20)
-
-    @model_validator(mode="after")
-    def validate_action_keys(self) -> "DataHealthRepairRequest":
-        unsupported = sorted(set(self.action_keys or []) - _DATA_HEALTH_REPAIR_ACTION_KEYS)
-        if unsupported:
-            raise ValueError(f"unsupported data health repair actions: {', '.join(unsupported)}")
-        return self
-
-
-class Minute5QualityRepairManualOverrideRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    repair_kind: Literal["invalid", "missing"]
-    trade_date: date
-    symbols: list[str] | None = Field(default=None, max_length=10_000)
-    mode: Literal["refetch", "delete_and_refetch"] | None = None
-    limit: int | None = Field(default=None, ge=1, le=10_000)
-
-    @model_validator(mode="after")
-    def validate_repair_contract(self) -> "Minute5QualityRepairManualOverrideRequest":
-        if self.repair_kind == "missing" and self.mode is not None:
-            raise ValueError("missing repair does not accept mode")
-        if self.repair_kind == "invalid" and self.limit is not None and self.limit > 5_000:
-            raise ValueError("invalid repair limit must not exceed 5000")
-        return self
-
-
-class DataOpsTaskConfigRequest(BaseModel):
-    enabled: bool
-    schedule_kind: str
-    schedule_config: dict[str, Any] = Field(default_factory=dict)
-    max_runtime_seconds: int = Field(default=1800, ge=1)
-    stale_after_seconds: int = Field(default=300, ge=1)
-
-
-class DataOpsManualRunRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    manual_override: dict[str, Any] = Field(default_factory=dict)
-
-
-class QuoteSnapshotManualOverrideRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    limit: int | None = Field(default=None, ge=0)
-    include_st: bool | None = None
-    chunk_size: int | None = Field(default=None, ge=50, le=1000)
-    timeout_seconds: int | None = Field(default=None, ge=3, le=60)
-    quote_endpoint: str | None = Field(default=None, min_length=1, max_length=32)
-
-
-class MootdxDailyGapRepairItem(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    symbol: str = Field(min_length=9, max_length=16)
-    start_date: date
-    end_date: date
-    evidence: str = Field(min_length=1, max_length=300)
-    trade_dates: list[date] | None = Field(default=None, min_length=1)
-
-    @model_validator(mode="after")
-    def validate_trade_dates(self) -> "MootdxDailyGapRepairItem":
-        if self.start_date > self.end_date:
-            raise ValueError("start_date must not be after end_date")
-        if self.trade_dates is None:
-            return self
-        if len(set(self.trade_dates)) != len(self.trade_dates):
-            raise ValueError("trade_dates must not contain duplicates")
-        if any(value < self.start_date or value > self.end_date for value in self.trade_dates):
-            raise ValueError("trade_dates must be within start_date and end_date")
-        return self
-
-
-class MootdxDailyGapRepairRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    items: list[MootdxDailyGapRepairItem] = Field(min_length=1, max_length=100)
-
-
-class MootdxUniverseProfileFiltersRequest(BaseModel):
-    filters: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class MootdxDailyGapReviewRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    symbol: str = Field(min_length=9, max_length=16)
-    start_date: date
-    end_date: date
-    reason: str = Field(min_length=2, max_length=300)
-
-    @model_validator(mode="after")
-    def validate_date_range(self) -> "MootdxDailyGapReviewRequest":
-        if self.start_date > self.end_date:
-            raise ValueError("start_date must not be after end_date")
-        return self
-
-
 class DataQualityCalendarGenerateRequest(BaseModel):
     start: date
     end: date
     source_keys: list[str] | None = None
-
-
-class Minute5MonitorRequest(BaseModel):
-    trade_date: date | None = None
-    interval_seconds: int = Field(default=60, ge=30, le=3600)
-    limit: int = Field(default=0, ge=0)
-    include_st: bool = False
-
-
-class QuoteSnapshotMonitorRequest(BaseModel):
-    interval_seconds: int = Field(default=10, ge=10, le=3600)
-    limit: int = Field(default=0, ge=0)
-    include_st: bool = False
-    chunk_size: int = Field(default=850, ge=50, le=1000)
-    timeout_seconds: int = Field(default=8, ge=3, le=60)
 
 
 class BuildClickHouseDatasetRequest(BaseModel):
@@ -476,6 +278,9 @@ def create_app(
     app.state.research_adjustment_refresh_audit_service = research_adjustment_refresh_audit_service or ResearchAdjustmentRefreshAuditService()
     app.state.data_quality_calendar = data_quality_calendar_service or DataQualityCalendarService()
     app.state.minute5_quality = minute5_quality_service or Minute5QualityService()
+    app.include_router(data_ops_router)
+    app.include_router(mootdx_router)
+    app.include_router(research_adjustment_router)
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
@@ -763,221 +568,6 @@ def create_app(
     @app.get("/api/watchlist-monitor/config")
     def get_watchlist_monitor_config() -> dict[str, Any]:
         return app.state.watchlist_config_runner()
-
-    @app.post("/api/data/sync-minute5")
-    def create_minute5_sync(payload: SyncMinute5Request) -> dict[str, Any]:
-        _request_data_ops_manual_run(
-            app.state.data_ops_repository,
-            "minute5_intraday_sync",
-            _validated_manual_override("minute5_intraday_sync", payload.model_dump(mode="json", exclude_none=True)),
-        )
-        return {
-            "task_key": "minute5_intraday_sync",
-            "manual_trigger": True,
-            "deprecated": True,
-            "migration_target": "/api/data/ops-tasks/minute5_intraday_sync/run-once",
-        }
-
-    @app.get("/api/data/minute5-monitor")
-    def get_minute5_monitor_status() -> dict[str, Any]:
-        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/minute5_intraday_sync/config")
-
-    @app.post("/api/data/minute5-monitor/start")
-    def start_minute5_monitor(payload: Minute5MonitorRequest) -> dict[str, Any]:
-        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/minute5_intraday_sync/config")
-
-    @app.post("/api/data/minute5-monitor/stop")
-    def stop_minute5_monitor() -> dict[str, Any]:
-        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/minute5_intraday_sync/config")
-
-    @app.get("/api/data/quote-snapshot-monitor")
-    def get_quote_snapshot_monitor_status() -> dict[str, Any]:
-        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/quote_snapshot_capture/config")
-
-    @app.post("/api/data/quote-snapshot-monitor/start")
-    def start_quote_snapshot_monitor(payload: QuoteSnapshotMonitorRequest) -> dict[str, Any]:
-        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/quote_snapshot_capture/config")
-
-    @app.post("/api/data/quote-snapshot-monitor/stop")
-    def stop_quote_snapshot_monitor() -> dict[str, Any]:
-        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/quote_snapshot_capture/config")
-
-    @app.get("/api/data/ops-tasks")
-    def get_data_ops_tasks() -> dict[str, Any]:
-        repository = app.state.data_ops_repository
-        repository.ensure_tables()
-        repository.seed_default_configs()
-        return {"items": [_data_ops_status_item(status) for status in repository.list_task_statuses()]}
-
-    @app.put("/api/data/ops-tasks/{task_key}/config")
-    def update_data_ops_task_config(task_key: str, payload: DataOpsTaskConfigRequest) -> dict[str, Any]:
-        repository = app.state.data_ops_repository
-        configs = {config.task_key: config for config in repository.list_task_configs()}
-        if task_key not in configs:
-            raise HTTPException(status_code=404, detail="Data ops task not found")
-        existing = configs[task_key]
-        schedule_config = dict(payload.schedule_config)
-        if task_key == "stock_universe_profile_refresh":
-            current_rules = {key: existing.schedule_config.get(key) for key in _STOCK_UNIVERSE_RULE_KEYS}
-            next_rules = {key: schedule_config.get(key) for key in _STOCK_UNIVERSE_RULE_KEYS}
-            current_version = max(1, int(existing.schedule_config.get("rule_version") or 1))
-            schedule_config["rule_version"] = current_version + 1 if current_rules != next_rules else current_version
-        repository.upsert_task_config(
-            DataOpsTaskConfig(
-                task_key=task_key,
-                enabled=payload.enabled,
-                schedule_kind=payload.schedule_kind,
-                schedule_config=schedule_config,
-                max_runtime_seconds=payload.max_runtime_seconds,
-                stale_after_seconds=payload.stale_after_seconds,
-                manual_trigger=existing.manual_trigger,
-                manual_triggered_at=existing.manual_triggered_at,
-            )
-        )
-        statuses = {status.task_key: status for status in repository.list_task_statuses()}
-        return {"item": _data_ops_status_item(statuses[task_key])}
-
-    @app.post("/api/data/ops-tasks/{task_key}/run-once")
-    def run_data_ops_task_once(task_key: str, payload: DataOpsManualRunRequest | None = None) -> dict[str, Any]:
-        request_id = _request_data_ops_manual_run(
-            app.state.data_ops_repository,
-            task_key,
-            _validated_manual_override(task_key, (payload or DataOpsManualRunRequest()).manual_override),
-        )
-        response: dict[str, Any] = {"task_key": task_key, "manual_trigger": True}
-        if request_id is not None:
-            response["request_id"] = request_id
-        return response
-
-    @app.get("/api/data/mootdx/monitor")
-    def get_mootdx_monitor(audit_limit: int = 50) -> dict[str, Any]:
-        return app.state.mootdx_monitor_service.snapshot(audit_limit=audit_limit)
-
-    @app.get("/api/data/mootdx/monitor/audits/{run_id}")
-    def get_mootdx_monitor_audit(run_id: str) -> dict[str, Any]:
-        item = app.state.mootdx_monitor_service.audit_detail(run_id)
-        if item is None:
-            raise HTTPException(status_code=404, detail="Mootdx audit not found")
-        return {"item": item}
-
-    @app.get("/api/data/mootdx/catalog-quality")
-    def get_mootdx_catalog_quality(event_limit: int = 200) -> dict[str, Any]:
-        return app.state.mootdx_quality_service.catalog_quality(event_limit=event_limit)
-
-    @app.get("/api/data/mootdx/catalog-quality/events")
-    def get_mootdx_catalog_change_events(
-        event_date: date | None = None,
-        event_type: str | None = None,
-        limit: int = 500,
-    ) -> dict[str, Any]:
-        return {"items": app.state.mootdx_quality_service.catalog_change_events(
-            event_date=event_date,
-            event_type=event_type,
-            limit=limit,
-        )}
-
-    @app.post("/api/data/mootdx/catalog-quality/universe-profiles")
-    def get_mootdx_universe_profiles(payload: MootdxUniverseProfileFiltersRequest, limit: int = 100, offset: int = 0) -> dict[str, Any]:
-        return app.state.mootdx_quality_service.universe_profiles(filters=payload.filters, limit=limit, offset=offset)
-
-    @app.get("/api/data/mootdx/daily-quality")
-    def get_mootdx_daily_quality(lookback_days: int = 30, missing_limit: int = 200) -> dict[str, Any]:
-        return app.state.mootdx_quality_service.daily_quality(
-            lookback_days=lookback_days,
-            missing_limit=missing_limit,
-        )
-
-    @app.get("/api/data/mootdx/xdxr-quality")
-    def get_mootdx_xdxr_quality(
-        limit: int = 30,
-        start_date: str | None = None,
-        end_date: str | None = None,
-        status: str | None = None,
-    ) -> dict[str, Any]:
-        if not 1 <= limit <= 100:
-            raise HTTPException(status_code=400, detail="limit must be between 1 and 100")
-        parsed_start_date = _parse_optional_iso_date(start_date, parameter="start_date")
-        parsed_end_date = _parse_optional_iso_date(end_date, parameter="end_date")
-        if parsed_start_date is not None and parsed_end_date is not None and parsed_start_date > parsed_end_date:
-            raise HTTPException(status_code=400, detail="start_date must not be after end_date")
-        if status is not None and status not in _MOOTDX_XDXR_RUN_STATUSES:
-            raise HTTPException(status_code=400, detail="status must be success or failed")
-        return app.state.mootdx_quality_service.xdxr_quality(
-            limit=limit,
-            start_date=parsed_start_date,
-            end_date=parsed_end_date,
-            status=status,
-        )
-
-    @app.get("/api/data/mootdx/xdxr-quality/runs/{run_id}")
-    def get_mootdx_xdxr_quality_run_detail(
-        run_id: str,
-        status: str | None = None,
-        limit: int = 500,
-    ) -> dict[str, Any]:
-        if not 1 <= limit <= 1000:
-            raise HTTPException(status_code=400, detail="limit must be between 1 and 1000")
-        if status is not None and status not in _MOOTDX_XDXR_AUDIT_STATUSES:
-            raise HTTPException(status_code=400, detail="status must be success, empty, or error")
-        item = app.state.mootdx_quality_service.xdxr_run_detail(run_id, status=status, limit=limit)
-        if item is None:
-            raise HTTPException(status_code=404, detail="Mootdx XDXR run not found")
-        return {"item": item}
-
-    @app.get("/api/data/research-adjustment-refresh-audits")
-    def get_research_adjustment_refresh_audits(limit: int = 30, decision: str | None = None) -> dict[str, Any]:
-        if not 1 <= limit <= 100:
-            raise HTTPException(status_code=400, detail="limit must be between 1 and 100")
-        if decision is not None and decision not in _RESEARCH_ADJUSTMENT_REFRESH_DECISIONS:
-            raise HTTPException(status_code=400, detail="decision must be published, noop, blocked, or failed")
-        return app.state.research_adjustment_refresh_audit_service.list_audits(limit=limit, decision=decision)
-
-    @app.get("/api/data/research-adjustment-refresh-audits/{refresh_id}")
-    def get_research_adjustment_refresh_audit(refresh_id: str) -> dict[str, Any]:
-        item = app.state.research_adjustment_refresh_audit_service.get_audit(refresh_id)
-        if item is None:
-            raise HTTPException(status_code=404, detail="research adjustment refresh audit not found")
-        return {"item": item}
-
-    @app.post("/api/data/mootdx/daily-quality/repair")
-    def create_mootdx_daily_gap_repair(payload: MootdxDailyGapRepairRequest) -> dict[str, Any]:
-        return _create_mootdx_daily_gap_manual_request(app.state.data_ops_repository, "mootdx_daily_gap_repair", payload)
-
-    @app.post("/api/data/mootdx/daily-quality/verify")
-    def create_mootdx_daily_gap_verify(payload: MootdxDailyGapRepairRequest) -> dict[str, Any]:
-        return _create_mootdx_daily_gap_manual_request(app.state.data_ops_repository, "mootdx_daily_gap_verify", payload)
-
-    @app.post("/api/data/mootdx/daily-quality/review-no-repair")
-    def review_mootdx_daily_gap_no_repair(payload: MootdxDailyGapReviewRequest) -> dict[str, Any]:
-        return _create_mootdx_daily_gap_manual_request(app.state.data_ops_repository, "mootdx_daily_gap_review", payload)
-
-    @app.get("/api/data/ops-manual-requests/{request_id}")
-    def get_data_ops_manual_request(request_id: str) -> dict[str, Any]:
-        try:
-            lifecycle = app.state.data_ops_repository.manual_request_lifecycle(request_id)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="Data ops manual request not found") from exc
-        return _data_ops_manual_request_lifecycle_item(lifecycle)
-
-    @app.get("/api/data/ops-scheduler")
-    def get_data_ops_scheduler_status() -> dict[str, Any]:
-        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/post_close_maintenance/config")
-
-    @app.post("/api/data/ops-scheduler/start")
-    def start_data_ops_scheduler() -> dict[str, Any]:
-        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/post_close_maintenance/config")
-
-    @app.post("/api/data/ops-scheduler/stop")
-    def stop_data_ops_scheduler() -> dict[str, Any]:
-        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/post_close_maintenance/config")
-
-    @app.post("/api/data/ops-scheduler/run-once")
-    def run_data_ops_scheduler_once() -> dict[str, Any]:
-        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/post_close_maintenance/run-once")
-
-    @app.post("/api/data/daily-maintenance")
-    def create_daily_maintenance(payload: DailyMaintenanceRequest) -> dict[str, Any]:
-        raise _deprecated_data_ops_endpoint("/api/data/ops-tasks/post_close_maintenance/run-once")
 
     @app.get("/api/fund-tail/universe")
     def get_fund_tail_universe() -> dict[str, Any]:
@@ -2102,53 +1692,6 @@ def _safe_data_ops_task_statuses(repository) -> list[dict[str, Any]]:
         return [_data_ops_status_item(status) for status in repository.list_task_statuses()]
     except Exception as exc:  # noqa: BLE001 - dashboard should still show data health when task store is unavailable.
         return [{"task_key": "data_ops", "enabled": False, "status": "unavailable", "last_error": str(exc)}]
-
-
-def _data_ops_status_item(status) -> dict[str, Any]:
-    return {
-        "task_key": status.task_key,
-        "enabled": status.enabled,
-        "status": status.status,
-        "schedule_kind": status.schedule_kind,
-        "schedule_config": status.schedule_config,
-        "max_runtime_seconds": status.max_runtime_seconds,
-        "stale_after_seconds": status.stale_after_seconds,
-        "last_started_at": _iso_or_none(status.last_started_at),
-        "last_finished_at": _iso_or_none(status.last_finished_at),
-        "next_run_at": _iso_or_none(status.next_run_at),
-        "last_result": status.last_result or {},
-        "last_error": status.last_error or "",
-        "heartbeat_at": _iso_or_none(status.heartbeat_at),
-        "runner_id": status.runner_id,
-        "progress_percent": status.progress_percent,
-        "progress_stage": status.progress_stage,
-        "progress_message": status.progress_message,
-        "progress_processed": status.progress_processed,
-        "progress_total": status.progress_total,
-    }
-
-
-def _data_ops_manual_request_lifecycle_item(lifecycle: dict[str, Any]) -> dict[str, Any]:
-    request = lifecycle["request"]
-    run = lifecycle.get("run")
-    heartbeat = lifecycle.get("heartbeat")
-    return {
-        "request": {
-            "request_id": request.request_id, "task_key": request.task_key, "params": request.params,
-            "requested_at": _iso_or_none(request.requested_at), "status": request.status,
-            "claimed_by": request.claimed_by, "claimed_at": _iso_or_none(request.claimed_at),
-            "run_id": request.run_id, "consumed_at": _iso_or_none(request.consumed_at), "error": request.error,
-        },
-        "run": ({
-            "run_id": run["run_id"], "task_key": run["task_key"], "status": run["status"],
-            "started_at": _iso_or_none(run["started_at"]), "finished_at": _iso_or_none(run.get("finished_at")),
-            "duration_seconds": run.get("duration_seconds", 0.0), "result": run.get("result") or {}, "error": run.get("error") or "",
-        } if run else None),
-        "heartbeat": ({
-            "runner_id": heartbeat["runner_id"], "task_key": heartbeat["task_key"],
-            "heartbeat_at": _iso_or_none(heartbeat["heartbeat_at"]), "status": heartbeat["status"], "message": heartbeat["message"],
-        } if heartbeat else None),
-    }
 
 
 def _iso_or_none(value) -> str | None:

@@ -1,10 +1,11 @@
 # 当前待办
 
-更新时间：2026-07-22。
+更新时间：2026-07-27。
 
 ## 已完成
 
 - [x] 项目入口、文档归档、旧 XDXR 手工脚本和本地再生成物清理（见 `plan-2026-07-22-project-cleanup.md`）。
+- [x] `src/web/backend/app.py` 首批路由拆分：data-ops、Mootdx 数据质量和复权刷新审计已迁入专属 router；其余 Web 路由仍保留在应用工厂中。
 
 ## 接下来
 
@@ -15,6 +16,6 @@
 
 ## 后续优化
 
-- [ ] 按功能拆分 `src/web/backend/app.py`、`src/data/mootdx_clickhouse_sync.py` 等超大模块。
+- [ ] 继续按功能拆分 `src/web/backend/app.py` 的其余路由，以及 `src/data/mootdx_clickhouse_sync.py` 等超大模块。
 - [ ] 为前端按路由拆包，降低首屏 JavaScript 体积。
 - [ ] 建立日志与报告保留周期，避免本地运行产物持续增长。
