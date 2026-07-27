@@ -16,6 +16,7 @@
 
 ## 后续优化
 
-- [ ] 继续按功能拆分 `src/web/backend/app.py` 的其余路由，以及 `src/data/mootdx_clickhouse_sync.py` 等超大模块。
+- [ ] 继续按功能拆分 `src/web/backend/app.py` 的其余路由等超大模块。
+- [x] Mootdx 同步已拆分为 `src/data/mootdx_sync/` 数据域模块（见[模块化计划](superpowers/plans/2026-07-27-mootdx-sync-modularization.md)）。
 - [ ] 为前端按路由拆包，降低首屏 JavaScript 体积。
 - [ ] 建立日志与报告保留周期，避免本地运行产物持续增长。
