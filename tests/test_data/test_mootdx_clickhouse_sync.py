@@ -19,6 +19,17 @@ class FakeClickHouse:
         return []
 
 
+def test_clickhouse_insert_helper_keeps_xdxr_symbol_audit_shape() -> None:
+    from src.data.mootdx_sync.clickhouse import insert_rows
+
+    client = FakeClickHouse()
+    insert_rows(client, "mootdx_xdxr_symbol_runs", [("run", "000001.SZ")])
+
+    statement, rows = client.inserts[-1]
+    assert "insert into mootdx_xdxr_symbol_runs" in statement.lower()
+    assert rows == [("run", "000001.SZ")]
+
+
 class IngestionSequenceClickHouse(FakeClickHouse):
     """In-memory sequence responses for the append-only ingestion run audit."""
 
