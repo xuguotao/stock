@@ -136,7 +136,40 @@ def test_repository_returns_one_manual_request_lifecycle_with_its_run_and_heartb
     assert lifecycle["request"].status == "success"
     assert lifecycle["request"].run_id == run_id
     assert lifecycle["run"]["manual_request_id"] == request_id
-    assert lifecycle["heartbeat"]["runner_id"] == "runner-maintenance"
+    assert lifecycle["heartbeat"] is None
+
+
+def test_repository_lifecycle_returns_current_run_heartbeat_for_running_request() -> None:
+    client = FakeClickHouseClient()
+    repo = ClickHouseDataOpsRepository(client=client)
+    repo.upsert_task_config(DataOpsTaskConfig(task_key="mootdx_daily_gap_review", enabled=False, schedule_kind="manual"))
+    request_id = repo.request_manual_run("mootdx_daily_gap_review", manual_override={"symbol": "000001.SZ"}, now=datetime(2026, 7, 27, 10, 0))
+    request = repo.claim_next_manual_request("mootdx_daily_gap_review", "runner-maintenance", now=datetime(2026, 7, 27, 10, 1))
+    assert request is not None
+    repo.start_run("mootdx_daily_gap_review", "runner-maintenance", manual_request_id=request_id, now=datetime(2026, 7, 27, 10, 1))
+    repo.write_heartbeat("runner-maintenance", "mootdx_daily_gap_review", "running", "写入审计", now=datetime(2026, 7, 27, 10, 2))
+
+    lifecycle = repo.manual_request_lifecycle(request_id)
+
+    assert lifecycle["request"].status == "running"
+    assert lifecycle["heartbeat"]["message"] == "写入审计"
+
+
+def test_repository_lifecycle_does_not_attach_a_later_heartbeat_to_terminal_request() -> None:
+    client = FakeClickHouseClient()
+    repo = ClickHouseDataOpsRepository(client=client)
+    repo.upsert_task_config(DataOpsTaskConfig(task_key="mootdx_daily_gap_review", enabled=False, schedule_kind="manual"))
+    request_id = repo.request_manual_run("mootdx_daily_gap_review", manual_override={"symbol": "000001.SZ"}, now=datetime(2026, 7, 27, 10, 0))
+    request = repo.claim_next_manual_request("mootdx_daily_gap_review", "runner-maintenance", now=datetime(2026, 7, 27, 10, 1))
+    assert request is not None
+    run_id = repo.start_run("mootdx_daily_gap_review", "runner-maintenance", manual_request_id=request_id, now=datetime(2026, 7, 27, 10, 1))
+    repo.finish_run(run_id, "success", {"decision": "no_repair"}, "", now=datetime(2026, 7, 27, 10, 2))
+    repo.complete_manual_request(request_id, status="success", run_id=run_id, error="", now=datetime(2026, 7, 27, 10, 2))
+    repo.write_heartbeat("runner-maintenance", "mootdx_daily_gap_review", "running", "下一条请求", now=datetime(2026, 7, 27, 10, 3))
+
+    lifecycle = repo.manual_request_lifecycle(request_id)
+
+    assert lifecycle["heartbeat"] is None
 
 
 def test_repository_marks_running_manual_request_failed_when_heartbeat_is_interrupted() -> None:

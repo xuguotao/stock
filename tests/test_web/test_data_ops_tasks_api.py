@@ -409,6 +409,21 @@ def test_mootdx_daily_gap_manual_request_rejects_undeclared_fields(tmp_path) -> 
     assert repo.manual_runs == []
 
 
+def test_mootdx_daily_gap_manual_request_rejects_reversed_date_ranges(tmp_path) -> None:
+    repo = FakeDataOpsRepository()
+    client = TestClient(_app(repo, tmp_path))
+
+    repair = client.post("/api/data/mootdx/daily-quality/repair", json={"items": [{
+        "symbol": "000524.SZ", "start_date": "2026-07-13", "end_date": "2026-07-10", "evidence": "无效区间",
+    }]})
+    review = client.post("/api/data/mootdx/daily-quality/review-no-repair", json={
+        "symbol": "000524.SZ", "start_date": "2026-07-13", "end_date": "2026-07-10", "reason": "无效区间",
+    })
+
+    assert repair.status_code == review.status_code == 422
+    assert repo.manual_runs == []
+
+
 def test_daily_quality_frontend_polls_its_manual_request_not_jobstore() -> None:
     page = (Path(__file__).parents[2] / "frontend/src/pages/DailyKlineQuality.vue").read_text()
     client = (Path(__file__).parents[2] / "frontend/src/api/client.ts").read_text()
@@ -417,4 +432,6 @@ def test_daily_quality_frontend_polls_its_manual_request_not_jobstore() -> None:
     assert "getJob(" not in page
     assert "/api/jobs" not in page
     assert "result.request_id" in page
+    assert "item.block_missing_dates[0]" in page
+    assert "item.block_missing_dates.at(-1)" in page
     assert "getDataOpsManualRequest(requestId" in client

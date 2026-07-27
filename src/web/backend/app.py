@@ -263,6 +263,8 @@ class MootdxDailyGapRepairItem(BaseModel):
 
     @model_validator(mode="after")
     def validate_trade_dates(self) -> "MootdxDailyGapRepairItem":
+        if self.start_date > self.end_date:
+            raise ValueError("start_date must not be after end_date")
         if self.trade_dates is None:
             return self
         if len(set(self.trade_dates)) != len(self.trade_dates):
@@ -289,6 +291,12 @@ class MootdxDailyGapReviewRequest(BaseModel):
     start_date: date
     end_date: date
     reason: str = Field(min_length=2, max_length=300)
+
+    @model_validator(mode="after")
+    def validate_date_range(self) -> "MootdxDailyGapReviewRequest":
+        if self.start_date > self.end_date:
+            raise ValueError("start_date must not be after end_date")
+        return self
 
 
 class DataQualityCalendarGenerateRequest(BaseModel):

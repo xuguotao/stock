@@ -447,12 +447,12 @@ class ClickHouseDataOpsRepository:
                 {"request_id": request_id},
             )
             run = _run_from_row(rows[0]) if rows else None
-        if request.claimed_by is None:
+        if request.status != "running" or run is None or request.claimed_by is None:
             heartbeat = None
         elif hasattr(self.client, "heartbeats"):
             rows = [
                 row for (runner_id, task_key), row in self.client.heartbeats.items()
-                if task_key == request.task_key and runner_id == request.claimed_by
+                if task_key == request.task_key and runner_id == request.claimed_by and row["heartbeat_at"] >= run["started_at"]
             ]
             heartbeat = max(rows, key=lambda row: row["heartbeat_at"]) if rows else None
         else:
@@ -461,11 +461,11 @@ class ClickHouseDataOpsRepository:
                 """
                 select runner_id, task_key, heartbeat_at, status, message
                 from data_ops_task_heartbeats final
-                where task_key = %(task_key)s and runner_id = %(runner_id)s
+                where task_key = %(task_key)s and runner_id = %(runner_id)s and heartbeat_at >= %(started_at)s
                 order by heartbeat_at desc
                 limit 1
                 """,
-                {"task_key": request.task_key, "runner_id": runner_id},
+                {"task_key": request.task_key, "runner_id": runner_id, "started_at": run["started_at"]},
             )
             heartbeat = ({"runner_id": rows[0][0], "task_key": rows[0][1], "heartbeat_at": rows[0][2], "status": rows[0][3], "message": rows[0][4]} if rows else None)
         return {"request": request, "run": run, "heartbeat": heartbeat}
