@@ -137,6 +137,30 @@ def test_mootdx_handlers_run_independent_catalog_daily_and_reconciliation_tasks(
     assert all(call["trade_date"] == date(2026, 7, 9) for call in calls)
 
 
+@pytest.mark.parametrize(
+    ("handler_key", "sync_task"),
+    [
+        ("mootdx_stock_catalog_sync", "stock_catalog"),
+        ("mootdx_daily_kline_sync", "stock_kline_daily"),
+        ("mootdx_daily_kline_reconcile", "stock_kline_daily"),
+        ("mootdx_xdxr_sync", "xdxr"),
+    ],
+)
+def test_mootdx_handler_task_keys_preserve_sync_task_contract(handler_key: str, sync_task: str) -> None:
+    calls = []
+
+    def fake_mootdx_sync(**kwargs):
+        calls.append(kwargs)
+        return {"tasks": kwargs["tasks"]}
+
+    handler = build_default_handlers(mootdx_sync_runner=fake_mootdx_sync)[handler_key]
+
+    result = handler({"trade_date": "2026-07-09"})
+
+    assert result["tasks"] == [sync_task]
+    assert calls[0]["tasks"] == [sync_task]
+
+
 def test_mootdx_handler_passes_configured_connection_to_one_source_instance(monkeypatch) -> None:
     created = []
     calls = []

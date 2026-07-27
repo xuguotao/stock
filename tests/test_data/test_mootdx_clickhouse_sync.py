@@ -174,6 +174,30 @@ class BaostockBars:
         return self._frame.copy()
 
 
+def test_sync_mootdx_offline_data_facade_returns_stable_result_shape() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    result = sync_mootdx_offline_data(
+        client=IngestionSequenceClickHouse(),
+        source=FakeSource(),
+        tasks=["stock_catalog"],
+        ensure_tables=False,
+    )
+
+    assert set(result) == {
+        "run_id",
+        "ingest_seq",
+        "trade_date",
+        "tasks",
+        "symbols",
+        "inserted",
+        "failed",
+        "diagnostics",
+        "duration_seconds",
+    }
+    assert result["tasks"] == ["stock_catalog"]
+
+
 def test_verify_daily_gaps_only_persists_the_explicit_missing_trading_dates() -> None:
     from src.data.mootdx_clickhouse_sync import verify_mootdx_daily_gaps
 
