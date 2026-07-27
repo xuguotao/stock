@@ -67,6 +67,15 @@ class FailingDailyWriteClickHouse(IngestionSequenceClickHouse):
         return super().execute(sql, params)
 
 
+class FailingXdxrVersionWriteClickHouse(IngestionSequenceClickHouse):
+    """Reject XDXR event-version writes while retaining final run audits."""
+
+    def execute(self, sql: str, params=None):
+        if "insert into mootdx_xdxr_event_versions" in sql.lower():
+            raise RuntimeError("xdxr event-version write failed")
+        return super().execute(sql, params)
+
+
 class XdxrVersionClickHouse(IngestionSequenceClickHouse):
     """Test double which exposes previously written XDXR version hashes."""
 
@@ -240,6 +249,30 @@ def test_stock_kline_daily_write_failure_records_final_run_audit() -> None:
     assert run_row[4] == "failed"
     assert "stock_kline_daily" in run_row[7]
     assert "stock kline write failed" in run_row[7]
+
+
+def test_xdxr_write_failure_records_final_run_audit() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    client = FailingXdxrVersionWriteClickHouse()
+    result = sync_mootdx_offline_data(
+        client=client,
+        source=FakeSource(),
+        symbols=["000001.SZ"],
+        trade_date=date(2026, 7, 9),
+        tasks=["xdxr"],
+        ensure_tables=False,
+    )
+
+    assert "xdxr" in result["failed"]
+    run_row = next(
+        rows[0]
+        for sql, rows in client.inserts
+        if "insert into mootdx_sync_runs" in sql.lower()
+    )
+    assert run_row[4] == "failed"
+    assert "xdxr" in run_row[7]
+    assert "xdxr event-version write failed" in run_row[7]
 
 
 def test_verify_daily_gaps_only_persists_the_explicit_missing_trading_dates() -> None:
