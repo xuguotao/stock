@@ -113,6 +113,32 @@ class FailingDailyWriteClickHouse(IngestionSequenceClickHouse):
         return super().execute(sql, params)
 
 
+class FourteenColumnKlineClickHouse(IngestionSequenceClickHouse):
+    """A schema-aware double which rejects the legacy 13-value daily protocol."""
+
+    kline_columns = (
+        "datetime", "trade_date", "frequency", "symbol", "open", "high", "low",
+        "close", "volume", "amount", "source", "ingested_at", "raw_json", "ingest_seq",
+    )
+
+    def execute(self, sql: str, params=None):
+        if "insert into mootdx_stock_kline" in sql.lower():
+            for row in params or []:
+                if len(row) != len(self.kline_columns):
+                    raise RuntimeError(f"Expected {len(self.kline_columns)} columns, got {len(row)}")
+        return super().execute(sql, params)
+
+
+def test_kline_writer_rejects_legacy_13_column_row_with_contract_diagnostic() -> None:
+    from src.data.mootdx_sync.clickhouse import insert_rows
+
+    client = FourteenColumnKlineClickHouse()
+    legacy_row = (datetime(2026, 7, 20), date(2026, 7, 20), "daily", "000001.SZ", 10.0, 11.0, 9.0, 10.5, 100, 1000.0, "mootdx", datetime(2026, 7, 20), "{}")
+
+    with pytest.raises(ValueError, match=r"mootdx_stock_kline write contract.*expected 14 columns.*got 13.*ingest_seq"):
+        insert_rows(client, "mootdx_stock_kline", [legacy_row])
+
+
 class FailingXdxrVersionWriteClickHouse(IngestionSequenceClickHouse):
     """Reject XDXR event-version writes while retaining final run audits."""
 

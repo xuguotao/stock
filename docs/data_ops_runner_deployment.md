@@ -37,6 +37,46 @@ DATA_OPS_RUNNER_ID=server-a
 
 如果不设置 `DATA_OPS_CLICKHOUSE_*`，runner 默认复用 `STOCK_CLICKHOUSE_*`。只有当 runner 需要连接不同地址时，才单独设置 `DATA_OPS_CLICKHOUSE_HOST`、`DATA_OPS_CLICKHOUSE_USER`、`DATA_OPS_CLICKHOUSE_PASSWORD`、`DATA_OPS_CLICKHOUSE_DATABASE`。
 
+## Mootdx 日线写入契约与发布顺序
+
+`mootdx_stock_kline` 的日线写入契约固定为 14 列，顺序为：`datetime, trade_date, frequency, symbol, open, high, low, close, volume, amount, source, ingested_at, raw_json, ingest_seq`。写入端始终使用这些显式列名；13 列旧记录会在发送 SQL 前失败，并指出缺少 `ingest_seq`。
+
+维护 runner 在消费 `mootdx_daily_kline_sync`、`mootdx_daily_kline_reconcile` 或 `mootdx_daily_gap_repair` 前，会读取 `system.columns` 验证上述完整契约。检查在 `data_ops_task_runs` 已创建后、handler 尚未调用前执行：不兼容会留下 failed task run、failed heartbeat 和可操作错误，而不会伪装为成功。同步内层写入失败仍分别写入 `mootdx_sync_runs` 和 `mootdx_ingestion_runs` 的失败审计。
+
+此检查不能改变一个已经驻留在内存中的旧 Python 进程。因此每次发布改变 Mootdx 日线写入代码或表列时，都必须在发布窗口内使用**停止 runner 的生命周期闸门**，并协调重启全部 maintenance runner；不可只更新工作目录。`enabled=false` 可以暂停计划任务，但不能阻止已排队的 manual request，因此它不能单独隔离 `mootdx_daily_gap_repair`。旧 runner 不会自行获得新版本检查，唯一可靠的发布边界是先停止其进程、排空在途运行并冻结新的手工请求。建议顺序如下，命令仅供已获生产变更授权的运维人员执行：
+
+1. 开始维护窗口，暂停从 Web 创建新的 `mootdx_daily_gap_repair`、核验或日线手工请求；可额外将两个计划任务 `mootdx_daily_kline_sync` 和 `mootdx_daily_kline_reconcile` 设为 disabled，避免停机前开始新运行。
+2. 停止每个 maintenance runner，并确认唯一消费者已经退出：macOS launchd 可使用 `launchctl bootout gui/$(id -u)/com.xuguotao.stock.data-ops-runner.maintenance`；systemd 可使用 `systemctl stop stock-data-ops@maintenance.service`。这一步必须在表迁移前完成。
+3. 等待当前运行结束，并只读确认没有日线 task 的 `data_ops_task_runs.status='running'`；保留 pending manual request，待新 runner 与新表兼容后再审计消费。
+4. 在生命周期闸门已生效后，部署包含表演进和 14 列写入代码的同一版本；不让旧 runner 与新表长期并存。
+5. 启动同一版本的 maintenance runner。macOS launchd 可使用 `launchctl kickstart -k gui/$(id -u)/com.xuguotao.stock.data-ops-runner.maintenance`；systemd 可使用 `systemctl start stock-data-ops@maintenance.service`。
+6. 在恢复计划任务开关前做只读契约检查（使用 runner 的实际 ClickHouse 环境变量）：
+
+```bash
+python -c "from src.data_ops.repository import ClickHouseDataOpsRepository as R; from src.data_ops.config import load_data_ops_config; c=load_data_ops_config(); R(host=c.clickhouse_host, user=c.clickhouse_user, password=c.clickhouse_password, database=c.clickhouse_database).assert_mootdx_kline_write_contract(); print('mootdx kline contract OK')"
+```
+
+7. 仅在检查成功后恢复原计划任务启用状态。在下一个受控日线运行后核对失败审计；若契约检查失败，保持 runner 停止，恢复与表契约匹配的代码并重新启动。不要通过删列、补默认值或把 failed run 改写为 success 规避检查。
+
+只读 SQL 核验：
+
+```sql
+select position, name, type
+from system.columns
+where database = currentDatabase() and table = 'mootdx_stock_kline'
+order by position;
+```
+
+在步骤 3 等待期间可使用以下只读 SQL 观察闸门是否已排空：
+
+```sql
+select task_key, run_id, status, started_at, finished_at, error
+from data_ops_task_runs final
+where task_key in ('mootdx_daily_kline_sync', 'mootdx_daily_kline_reconcile', 'mootdx_daily_gap_repair')
+  and status = 'running'
+order by started_at desc;
+```
+
 ## 冒烟测试
 
 迁移后先执行单轮验证：

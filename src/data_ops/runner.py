@@ -42,6 +42,12 @@ TASK_GROUPS: dict[str, set[str]] = {
     },
 }
 
+MOOTDX_KLINE_CONTRACT_TASK_KEYS = {
+    "mootdx_daily_kline_sync",
+    "mootdx_daily_kline_reconcile",
+    "mootdx_daily_gap_repair",
+}
+
 
 def default_runner_loop_interval(task_group: str | None) -> int:
     return 1 if task_group == "realtime" else 30
@@ -153,6 +159,7 @@ class DataOpsRunner:
                 now=now,
             )
             try:
+                self._assert_task_runtime_compatibility(task_config.task_key)
                 params = scheduled_config_without_manual_override(task_config.schedule_config)
                 if manual_request is not None or task_config.manual_trigger:
                     params.update(canonicalize_manual_override(audit_params))
@@ -204,6 +211,13 @@ class DataOpsRunner:
                     now=self.clock(),
                 )
         return {"executed": executed, "failed": failed, "skipped": skipped}
+
+    def _assert_task_runtime_compatibility(self, task_key: str) -> None:
+        if task_key not in MOOTDX_KLINE_CONTRACT_TASK_KEYS:
+            return
+        checker = getattr(self.repository, "assert_mootdx_kline_write_contract", None)
+        if callable(checker):
+            checker()
 
     def _matches_task_group(self, task_key: str) -> bool:
         if not self.config.task_group:

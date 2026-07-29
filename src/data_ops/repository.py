@@ -24,6 +24,7 @@ from src.data_ops.models import (
     parse_schedule_config,
     scheduled_config_without_manual_override,
 )
+from src.data.mootdx_sync.clickhouse import assert_mootdx_stock_kline_schema_contract
 
 
 class ClickHouseDataOpsRepository:
@@ -152,6 +153,10 @@ class ClickHouseDataOpsRepository:
                 raise RuntimeError(
                     f"{name} must use ReplacingMergeTree(request_version) before durable request consumption"
                 )
+
+    def assert_mootdx_kline_write_contract(self) -> None:
+        """Verify the live raw-table shape before a daily Mootdx task consumes work."""
+        assert_mootdx_stock_kline_schema_contract(self.client)
 
     def seed_default_configs(self, *, now: datetime | None = None) -> None:
         existing = {config.task_key: config for config in self.list_task_configs()}

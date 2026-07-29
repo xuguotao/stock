@@ -302,6 +302,22 @@ uv run --no-sync python scripts/sync_mootdx_clickhouse.py \
 
 页面提交“运行一次”只创建带不可变 `request_id` 的持久化手工请求；实际执行仍由独立 runner 完成。日线质量页的定向回补、Baostock 核验和“确认无需回补”分别使用 `mootdx_daily_gap_repair`、`mootdx_daily_gap_verify`、`mootdx_daily_gap_review`，均由 maintenance runner 消费。Web 仅校验参数、保存请求并按 `request_id` 查询状态，绝不在请求进程内同步或核验。部署方式见 `docs/data_ops_runner_deployment.md`。
 
+### 日线写入契约与失败补偿
+
+`mootdx_stock_kline` 的写入协议为显式 14 列，最后一列必须是本次 `mootdx_ingestion_runs` 批次的 `ingest_seq`。日线 runner 在消费任务前校验线上表列；写入层也逐行校验列数。因此表已升级、runner 仍持有 13 列旧代码时，会产生明确 failed 审计，而不是部分成功：内层记录在 `mootdx_sync_runs` 与 `mootdx_ingestion_runs`，外层记录在 `data_ops_task_runs` 和心跳。
+
+该保护从部署了此检查并完成重启的 runner 起生效；旧常驻 Python 进程不会自行加载新代码。表或写入协议发布前，必须先停止所有 maintenance runner、等待运行审计排空并冻结新的手工请求，才允许升级表。仅将任务设为 disabled 不足以隔离 `mootdx_daily_gap_repair`，因为已排队的手工请求仍可被旧 runner 消费。具体发布顺序和只读检查见 `docs/data_ops_runner_deployment.md`。
+
+日线任务失败不会自动重放 2026-07-20 至 2026-07-24 或任何其他历史日期。自动回放可能跨越大量标的、触发分区优化并改变运行负载，必须由单独授权的运行任务决定。质量页会继续把这些交易日显示为缺口；经人工确认后，按日期和标的创建 `mootdx_daily_gap_repair` 请求，由 maintenance runner 审计消费。例如，已获授权的操作员可通过质量页选择缺口，或调用现有 API 创建定向请求：
+
+```bash
+curl -X POST "$STOCK_WEB_URL/api/data/mootdx/daily-quality/repair" \
+  -H 'Content-Type: application/json' \
+  -d '{"items":[{"symbol":"000001.SZ","start_date":"2026-07-20","end_date":"2026-07-24","evidence":"已核实为 runner 写入契约失败造成的缺口"}]}'
+```
+
+该请求只进入持久化控制面，不在 Web 进程中写行情数据；应随后按 `request_id` 查询其 `data_ops_task_runs`、心跳和最终状态。不得以“缺口补偿”名义直接执行未审计的全量历史写入。
+
 ```bash
 TASK_GROUP=maintenance \
 DATA_OPS_RUNNER_ID=mootdx-maintenance \

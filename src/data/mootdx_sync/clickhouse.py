@@ -13,6 +13,24 @@ from .common import _now
 
 _INGESTION_SEQUENCE_LOCK = Path("/tmp/mootdx_ingestion_sequence.lock")
 
+MOOTDX_STOCK_KLINE_COLUMNS = (
+    "datetime",
+    "trade_date",
+    "frequency",
+    "symbol",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "amount",
+    "source",
+    "ingested_at",
+    "raw_json",
+    "ingest_seq",
+)
+MOOTDX_STOCK_KLINE_WRITE_CONTRACT = "mootdx_stock_kline/v2/14-columns/ingest-seq"
+
 
 def ensure_mootdx_tables(client: Any) -> None:
     for sql in MOOTDX_TABLE_SQL:
@@ -35,14 +53,14 @@ def _insert_rows(client: Any, table: str, rows: list[tuple]) -> None:
         )
         return
     if table == "mootdx_stock_kline":
+        _assert_mootdx_stock_kline_row_contract(rows)
         batches: dict[tuple[Any, Any], list[tuple]] = {}
         for row in rows:
             batches.setdefault((row[1], row[2]), []).append(row)
         for batch in batches.values():
             client.execute(
                 "insert into mootdx_stock_kline "
-                "(datetime, trade_date, frequency, symbol, open, high, low, close, volume, amount, "
-                "source, ingested_at, raw_json, ingest_seq) values",
+                f"({', '.join(MOOTDX_STOCK_KLINE_COLUMNS)}) values",
                 batch,
             )
         return
@@ -105,6 +123,37 @@ def _ensure_mootdx_ingestion_runs_retention(client: Any) -> None:
 
 def _with_ingest_seq(rows: list[tuple], ingest_seq: int) -> list[tuple]:
     return [(*row, ingest_seq) for row in rows]
+
+
+def _assert_mootdx_stock_kline_row_contract(rows: list[tuple]) -> None:
+    expected_count = len(MOOTDX_STOCK_KLINE_COLUMNS)
+    for row_index, row in enumerate(rows, start=1):
+        if len(row) == expected_count:
+            continue
+        raise ValueError(
+            "mootdx_stock_kline write contract "
+            f"{MOOTDX_STOCK_KLINE_WRITE_CONTRACT}: expected {expected_count} columns "
+            f"({', '.join(MOOTDX_STOCK_KLINE_COLUMNS)}), got {len(row)} at row {row_index}; "
+            "append ingest_seq before writing"
+        )
+
+
+def assert_mootdx_stock_kline_schema_contract(client: Any) -> None:
+    """Fail a runner before it calls a daily handler against an incompatible table."""
+    rows = client.execute(
+        "select name from system.columns "
+        "where database = currentDatabase() and table = 'mootdx_stock_kline' "
+        "order by position"
+    )
+    actual_columns = tuple(str(row[0]) for row in rows or [] if row)
+    if actual_columns == MOOTDX_STOCK_KLINE_COLUMNS:
+        return
+    raise RuntimeError(
+        "mootdx_stock_kline runner contract "
+        f"{MOOTDX_STOCK_KLINE_WRITE_CONTRACT}: expected {len(MOOTDX_STOCK_KLINE_COLUMNS)} columns "
+        f"({', '.join(MOOTDX_STOCK_KLINE_COLUMNS)}), found {len(actual_columns)} "
+        f"({', '.join(actual_columns) or 'none'}); deploy matching code and restart the maintenance runner"
+    )
 
 
 def _allocate_ingest_seq(client: Any, *, run_id: str, task_key: str, started_at: datetime) -> int:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta
 
+import pandas as pd
 import pytest
 
 from src.data_ops.handlers import build_default_handlers
@@ -118,6 +119,46 @@ def test_runner_records_failed_task() -> None:
     assert result["failed"] == 1
 
 
+def test_runner_audits_daily_mootdx_schema_contract_before_calling_handler() -> None:
+    class IncompatibleKlineRepository(FakeRepository):
+        def assert_mootdx_kline_write_contract(self):
+            raise RuntimeError(
+                "mootdx_stock_kline runner contract mootdx_stock_kline/v2/14-columns/ingest-seq: "
+                "expected 14 columns, found 13"
+            )
+
+    repo = IncompatibleKlineRepository(
+        DataOpsTaskConfig(
+            task_key="mootdx_daily_kline_sync",
+            enabled=True,
+            schedule_kind="interval",
+            schedule_config={"interval_seconds": 0},
+        )
+    )
+    handler_called = False
+
+    def handler(_params):
+        nonlocal handler_called
+        handler_called = True
+        return {"failed": {}}
+
+    runner = DataOpsRunner(
+        repository=repo,
+        handlers={"mootdx_daily_kline_sync": handler},
+        config=DataOpsRunnerConfig(runner_id="runner-a", once=True),
+        clock=lambda: datetime(2026, 7, 20, 15, 35),
+        is_trading_day=lambda _value: True,
+    )
+
+    result = runner.run_once()
+
+    assert handler_called is False
+    assert result == {"executed": 0, "failed": 1, "skipped": 0}
+    assert repo.finished == [("run-1", "failed", {}, "mootdx_stock_kline runner contract mootdx_stock_kline/v2/14-columns/ingest-seq: expected 14 columns, found 13")]
+    assert repo.heartbeats[-1][2] == "failed"
+    assert "14-columns" in repo.heartbeats[-1][3]
+
+
 def test_runner_records_inner_mootdx_failure_as_failed_run_and_heartbeat() -> None:
     class InMemoryClickHouseClient:
         def __init__(self) -> None:
@@ -159,6 +200,74 @@ def test_runner_records_inner_mootdx_failure_as_failed_run_and_heartbeat() -> No
     assert "AttributeError: bad code" in run["error"]
     assert heartbeat["status"] == "failed"
     assert "AttributeError: bad code" in heartbeat["message"]
+
+
+def test_legacy_13_column_daily_write_is_failed_in_all_three_audit_layers(monkeypatch) -> None:
+    from src.data.models import StockInfo
+    from src.data.mootdx_sync import orchestrator
+
+    class FourteenColumnKlineClient:
+        def __init__(self) -> None:
+            self.inserts: list[tuple[str, list[tuple]]] = []
+
+        def execute(self, sql: str, params=None):
+            normalized = sql.lower()
+            if "insert into mootdx_stock_kline" in normalized:
+                row = (params or [()])[0]
+                raise RuntimeError(f"Expected 14 columns, got {len(row)}")
+            if "insert into" in normalized:
+                self.inserts.append((sql, params or []))
+            if "select max(ingest_seq)" in normalized:
+                return [(0,)]
+            return []
+
+    class DailySource:
+        def fetch_stock_list(self):
+            return [StockInfo(symbol="000001.SZ", code="000001", name="平安银行")]
+
+        def fetch_bars(self, symbol, start, end, frequency="daily", offset=None):
+            return pd.DataFrame([{
+                "date": start, "open": 10.0, "high": 11.0, "low": 9.0, "close": 10.5,
+                "volume": 100, "amount": 1000.0, "symbol": symbol,
+            }])
+
+    client = FourteenColumnKlineClient()
+    monkeypatch.setattr(orchestrator._clickhouse_helpers, "_with_ingest_seq", lambda rows, _ingest_seq: rows)
+    sync = lambda **_kwargs: orchestrator.sync_mootdx_offline_data(  # noqa: E731 - injected runner seam.
+        client=client,
+        source=DailySource(),
+        tasks=["stock_kline_daily"],
+        trade_date=datetime(2026, 7, 20).date(),
+        ensure_tables=False,
+    )
+    repo = FakeRepository(
+        DataOpsTaskConfig(
+            task_key="mootdx_daily_kline_sync",
+            enabled=True,
+            schedule_kind="interval",
+            schedule_config={"interval_seconds": 0},
+        )
+    )
+    runner = DataOpsRunner(
+        repository=repo,
+        handlers=build_default_handlers(mootdx_sync_runner=sync),
+        config=DataOpsRunnerConfig(runner_id="runner-a", once=True),
+        clock=lambda: datetime(2026, 7, 20, 15, 35),
+        is_trading_day=lambda _value: True,
+    )
+
+    result = runner.run_once()
+
+    sync_rows = [rows for sql, rows in client.inserts if "insert into mootdx_sync_runs" in sql.lower()]
+    ingestion_rows = [rows for sql, rows in client.inserts if "insert into mootdx_ingestion_runs" in sql.lower()]
+    assert result == {"executed": 0, "failed": 1, "skipped": 0}
+    assert sync_rows[-1][0][4] == "failed"
+    assert "expected 14 columns" in sync_rows[-1][0][7]
+    assert "got 13" in sync_rows[-1][0][7]
+    assert ingestion_rows[-1][0][5] == "failed"
+    assert repo.finished[0][1] == "failed"
+    assert "expected 14 columns" in repo.finished[0][3]
+    assert "got 13" in repo.finished[0][3]
 
 
 def test_daily_gap_handlers_preserve_targeted_repair_and_explicit_verify_dates() -> None:
