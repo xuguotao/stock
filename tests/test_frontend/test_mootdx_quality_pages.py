@@ -112,7 +112,7 @@ const items = [{
   block_missing_dates: ['2026-07-11', '2026-07-12'],
   verification_by_date: { '2026-07-11': 'error', '2026-07-12': '' },
 }]
-console.log(JSON.stringify(createDailyGapPreciseRepairPayload(items)))
+console.log(JSON.stringify(createDailyGapPreciseRepairPayload(items, '2026-06-03')))
 """
 
     result = subprocess.run(
@@ -123,9 +123,9 @@ console.log(JSON.stringify(createDailyGapPreciseRepairPayload(items)))
     )
     payload = json.loads(result.stdout)
 
-    assert len(payload) == 27
-    assert {item["start_date"] for item in payload} == {f"2026-06-{day:02d}" for day in range(3, 30)}
-    assert all(item["start_date"] == item["end_date"] for item in payload)
+    assert payload == [{
+        "symbol": "002005.SZ", "start_date": "2026-06-03", "end_date": "2026-06-03", "evidence": "连续缺口",
+    }]
 
 
 def test_daily_gap_payloads_batch_precise_repairs_at_the_backend_limit() -> None:
@@ -138,15 +138,14 @@ const ts = await import(pathToFileURL(process.argv[2]).href)
 const source = await readFile(process.argv[1], 'utf8')
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } })
 const { createDailyGapPreciseRepairBatches } = await import(`data:text/javascript,${encodeURIComponent(compiled.outputText)}`)
-const dates = Array.from({ length: 101 }, (_, index) => `2026-08-${String(index + 1).padStart(3, '0')}`)
-const items = [{
-  symbol: '002005.SZ',
-  evidence: '连续缺口',
-  missing_dates: ['2026-08-101'],
-  block_missing_dates: dates,
-  verification_by_date: Object.fromEntries(dates.map((date) => [date, 'available'])),
-}]
-console.log(JSON.stringify(createDailyGapPreciseRepairBatches(items).map((batch) => batch.length)))
+const items = Array.from({ length: 101 }, (_, index) => ({
+  symbol: `00${String(index).padStart(4, '0')}.SZ`,
+  evidence: '单日缺口',
+  missing_dates: ['2026-08-29'],
+  block_missing_dates: ['2026-08-29'],
+  verification_by_date: { '2026-08-29': 'available' },
+}))
+console.log(JSON.stringify(createDailyGapPreciseRepairBatches(items, '2026-08-29').map((batch) => batch.length)))
 """
 
     result = subprocess.run(
@@ -269,7 +268,7 @@ def test_daily_quality_page_reselects_verified_rows_after_the_job_refresh() -> N
     source = Path("frontend/src/pages/DailyKlineQuality.vue").read_text(encoding="utf-8")
 
     assert "restoreDailyGapSelection" in source
-    assert "trackJob(result.job_id, selectedVerifyItems.value.map(item => item.symbol), selectedTradeDate.value)" in source
+    assert "trackRequest(result.request_id, selectedVerifyItems.value.map(item => item.symbol), selectedTradeDate.value)" in source
     assert "async function load(selectedSymbols: string[] = [], selectionTradeDate = '')" in source
 
 

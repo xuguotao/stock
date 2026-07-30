@@ -558,6 +558,48 @@ def test_repository_manual_request_keeps_override_out_of_schedule_config() -> No
     }
 
 
+def test_repository_reuses_active_mootdx_reconcile_request_for_same_trade_date() -> None:
+    client = FakeClickHouseClient()
+    repo = ClickHouseDataOpsRepository(client=client)
+    repo.upsert_task_config(
+        DataOpsTaskConfig(task_key="mootdx_daily_kline_reconcile", enabled=True, schedule_kind="manual")
+    )
+
+    first_request_id = repo.request_manual_run(
+        "mootdx_daily_kline_reconcile",
+        manual_override={"trade_date": "2026-07-29"},
+        now=datetime(2026, 7, 30, 9, 0),
+    )
+    duplicate_request_id = repo.request_manual_run(
+        "mootdx_daily_kline_reconcile",
+        manual_override={"trade_date": "2026-07-29"},
+        now=datetime(2026, 7, 30, 9, 1),
+    )
+
+    assert duplicate_request_id == first_request_id
+    assert len(client.manual_requests) == 1
+
+    claimed = repo.claim_next_manual_request("mootdx_daily_kline_reconcile", "runner-a", now=datetime(2026, 7, 30, 9, 2))
+    assert claimed is not None
+    assert repo.request_manual_run(
+        "mootdx_daily_kline_reconcile",
+        manual_override={"trade_date": "2026-07-29"},
+        now=datetime(2026, 7, 30, 9, 3),
+    ) == first_request_id
+
+    repo.complete_manual_request(
+        first_request_id, status="success", run_id="run-1", error="", now=datetime(2026, 7, 30, 9, 4)
+    )
+    next_request_id = repo.request_manual_run(
+        "mootdx_daily_kline_reconcile",
+        manual_override={"trade_date": "2026-07-29"},
+        now=datetime(2026, 7, 30, 9, 5),
+    )
+
+    assert next_request_id != first_request_id
+    assert len(client.manual_requests) == 2
+
+
 def test_repository_manual_request_id_is_persisted_and_only_matching_request_is_consumed() -> None:
     client = FakeClickHouseClient()
     repo = ClickHouseDataOpsRepository(client=client)

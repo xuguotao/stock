@@ -265,13 +265,18 @@ class ClickHouseDataOpsRepository:
         with self._lock:
             config = self._get_config(task_key)
             schedule_config = scheduled_config_without_manual_override(config.schedule_config)
+            params = canonicalize_manual_override(manual_override or {})
+            if task_key == "mootdx_daily_kline_reconcile":
+                active_request = self._find_active_manual_request(task_key, params)
+                if active_request is not None:
+                    return active_request.request_id
             manual_request_id = uuid.uuid4().hex
             requested_at = now or datetime.now()
             self._upsert_manual_request(
                 DataOpsManualRequest(
                     request_id=manual_request_id,
                     task_key=task_key,
-                    params=canonicalize_manual_override(manual_override or {}),
+                    params=params,
                     requested_at=requested_at,
                     status="pending",
                     request_version=0,
@@ -294,6 +299,47 @@ class ClickHouseDataOpsRepository:
                 now=now,
             )
             return manual_request_id
+
+    def _find_active_manual_request(
+        self,
+        task_key: str,
+        params: dict[str, Any],
+    ) -> DataOpsManualRequest | None:
+        """Return the existing pending/running request with exactly these parameters.
+
+        Reconcile requests are deliberately scoped to a single trade date.  Reusing
+        an active request keeps a repeated browser submission traceable to the same
+        durable request instead of enqueueing a second write for that date.
+        """
+        if hasattr(self.client, "manual_requests"):
+            rows = [
+                _manual_request_from_dict(row)
+                for row in self.client.manual_requests.values()
+                if (
+                    row["task_key"] == task_key
+                    and row["status"] in {"pending", "running"}
+                    and canonicalize_manual_override(row["params"]) == params
+                )
+            ]
+            return min(rows, key=lambda item: (item.requested_at, item.request_version, item.request_id)) if rows else None
+
+        rows = self._execute(
+            """
+            select request_id, task_key, params, requested_at, status, claimed_by, claimed_at,
+                   run_id, consumed_at, error, request_version
+            from data_ops_manual_requests final
+            where task_key = %(task_key)s
+              and params = %(params)s
+              and status in ('pending', 'running')
+            order by requested_at asc, request_version asc, request_id asc
+            limit 1
+            """,
+            {
+                "task_key": task_key,
+                "params": json.dumps(params, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+            },
+        )
+        return _manual_request_from_row(rows[0]) if rows else None
 
     def next_pending_manual_request(self, task_key: str) -> DataOpsManualRequest | None:
         if hasattr(self.client, "manual_requests"):

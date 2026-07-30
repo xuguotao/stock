@@ -845,6 +845,18 @@ export interface MootdxDailyQualityResponse {
   }>
 }
 
+export interface MootdxDailyHistoryResponse {
+  range: { start_date: string; end_date: string }
+  universe_policy: string
+  items: MootdxDailyQualityResponse['daily_coverage']
+}
+
+export interface MootdxDailyGapDetailsResponse {
+  trade_date: string
+  total: number
+  items: MootdxDailyQualityResponse['missing_details']
+}
+
 export interface MootdxXdxrRun {
   run_id: string
   started_at: string | null
@@ -1500,6 +1512,12 @@ export const api = {
   getMootdxDailyQuality(lookbackDays = 30, missingLimit = 200) {
     return request<MootdxDailyQualityResponse>(`/api/data/mootdx/daily-quality?lookback_days=${lookbackDays}&missing_limit=${missingLimit}`)
   },
+  getMootdxDailyHistory(startDate: string, endDate: string) {
+    return request<MootdxDailyHistoryResponse>(`/api/data/mootdx/daily-quality/history?${new URLSearchParams({ start_date: startDate, end_date: endDate })}`)
+  },
+  getMootdxDailyGapDetails(tradeDate: string, offset = 0, limit = 200) {
+    return request<MootdxDailyGapDetailsResponse>(`/api/data/mootdx/daily-quality/gaps?${new URLSearchParams({ trade_date: tradeDate, offset: String(offset), limit: String(limit) })}`)
+  },
   getMootdxXdxrQuality(params: { limit?: number; startDate?: string; endDate?: string; status?: string } = {}) {
     const query = new URLSearchParams()
     if (params.limit !== undefined) query.set('limit', String(params.limit))
@@ -1548,6 +1566,12 @@ export const api = {
     return request<{ task_key: string; manual_trigger: boolean; request_id?: string }>(`/api/data/ops-tasks/${encodeURIComponent(taskKey)}/run-once`, {
       method: 'POST',
       body: JSON.stringify({ manual_override: manualOverride })
+    })
+  },
+  runMootdxDailyKlineReconcile(tradeDate: string) {
+    return request<{ task_key: string; manual_trigger: boolean; request_id: string }>('/api/data/ops-tasks/mootdx_daily_kline_reconcile/run-once', {
+      method: 'POST',
+      body: JSON.stringify({ manual_override: { trade_date: tradeDate } })
     })
   },
   getDataHealthRepairPlan() {

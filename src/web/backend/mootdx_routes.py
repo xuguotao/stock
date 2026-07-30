@@ -50,6 +50,20 @@ def get_mootdx_daily_quality(request: Request, lookback_days: int = 30, missing_
     return request.app.state.mootdx_quality_service.daily_quality(lookback_days=lookback_days, missing_limit=missing_limit)
 
 
+@router.get("/api/data/mootdx/daily-quality/history")
+def get_mootdx_daily_quality_history(request: Request, start_date: date, end_date: date) -> dict:
+    if start_date > end_date or (end_date - start_date).days > 90:
+        raise HTTPException(status_code=400, detail="history range must be between 1 and 90 days")
+    return request.app.state.mootdx_quality_service.daily_history_summary(start_date=start_date, end_date=end_date)
+
+
+@router.get("/api/data/mootdx/daily-quality/gaps")
+def get_mootdx_daily_quality_gaps(request: Request, trade_date: date, offset: int = 0, limit: int = 200) -> dict:
+    if offset < 0 or not 1 <= limit <= 1000:
+        raise HTTPException(status_code=400, detail="invalid gap pagination")
+    return request.app.state.mootdx_quality_service.daily_gap_details(trade_date=trade_date, offset=offset, limit=limit)
+
+
 @router.get("/api/data/mootdx/xdxr-quality")
 def get_mootdx_xdxr_quality(request: Request, limit: int = 30, start_date: str | None = None, end_date: str | None = None, status: str | None = None) -> dict:
     if not 1 <= limit <= 100:

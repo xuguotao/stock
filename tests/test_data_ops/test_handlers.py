@@ -235,6 +235,20 @@ def test_mootdx_handler_raises_when_sync_audit_is_failed() -> None:
         handlers["mootdx_daily_kline_sync"]({"trade_date": "2026-07-09"})
 
 
+def test_mootdx_reconcile_handler_preserves_the_requested_trade_date() -> None:
+    calls = []
+    handler = build_default_handlers(
+        mootdx_sync_runner=lambda **kwargs: calls.append(kwargs) or {"tasks": kwargs["tasks"]}
+    )["mootdx_daily_kline_reconcile"]
+
+    handler({"trade_date": "2026-07-29"})
+
+    assert calls[0]["tasks"] == ["stock_kline_daily"]
+    assert calls[0]["trade_date"] == date(2026, 7, 29)
+    assert calls[0]["daily_reconcile"] is True
+    assert calls[0]["limit"] == 0
+
+
 def test_mootdx_handler_raises_when_inner_sync_returns_failed() -> None:
     handler = build_default_handlers(
         mootdx_sync_runner=lambda **_: {

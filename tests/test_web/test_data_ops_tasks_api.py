@@ -237,6 +237,49 @@ def test_data_ops_run_once_rejects_uncontracted_override(tmp_path) -> None:
     assert repo.manual_runs == []
 
 
+def test_data_ops_run_once_persists_reconcile_trade_date_only(tmp_path) -> None:
+    repo = FakeDataOpsRepository()
+    repo.configs["mootdx_daily_kline_reconcile"] = DataOpsTaskConfig(
+        task_key="mootdx_daily_kline_reconcile",
+        enabled=True,
+        schedule_kind="daily_time",
+        schedule_config={"time": "16:05"},
+    )
+
+    response = TestClient(_app(repo, tmp_path)).post(
+        "/api/data/ops-tasks/mootdx_daily_kline_reconcile/run-once",
+        json={"manual_override": {"trade_date": "2026-07-29"}},
+    )
+
+    assert response.status_code == 200
+    assert repo.manual_runs == [("mootdx_daily_kline_reconcile", {"trade_date": "2026-07-29"})]
+
+
+def test_data_ops_run_once_rejects_reconcile_scope_expansion(tmp_path) -> None:
+    rejected_overrides = (
+        {},
+        {"trade_date": "2026-07-29", "limit": 1},
+        {"trade_date": "2026-07-29", "symbols": ["000001.SZ"]},
+        {"trade_date": "2026-07-29", "start_date": "2026-07-01"},
+    )
+    for override in rejected_overrides:
+        repo = FakeDataOpsRepository()
+        repo.configs["mootdx_daily_kline_reconcile"] = DataOpsTaskConfig(
+            task_key="mootdx_daily_kline_reconcile",
+            enabled=True,
+            schedule_kind="daily_time",
+            schedule_config={"time": "16:05"},
+        )
+
+        response = TestClient(_app(repo, tmp_path)).post(
+            "/api/data/ops-tasks/mootdx_daily_kline_reconcile/run-once",
+            json={"manual_override": override},
+        )
+
+        assert response.status_code == 422
+        assert repo.manual_runs == []
+
+
 def test_data_ops_manual_request_contract_rejects_unknown_fields(tmp_path) -> None:
     repo = FakeDataOpsRepository()
     repo.configs["minute5_intraday_sync"] = DataOpsTaskConfig(
@@ -341,6 +384,34 @@ def test_mootdx_quality_apis_return_quality_snapshots(tmp_path) -> None:
     assert catalog_response.json()["summary"]["symbols"] == 4996
     assert daily_response.status_code == 200
     assert daily_response.json()["summary"]["latest_trade_date"] == "2026-07-09"
+
+
+def test_mootdx_daily_history_quality_routes_are_read_only_and_bounded(tmp_path) -> None:
+    class FakeMootdxQuality:
+        def daily_history_summary(self, *, start_date, end_date):
+            assert start_date.isoformat() == "2026-07-01"
+            assert end_date.isoformat() == "2026-07-29"
+            return {"items": [{"trade_date": "2026-07-29", "missing_symbols": 3}]}
+
+        def daily_gap_details(self, *, trade_date, offset, limit):
+            assert trade_date.isoformat() == "2026-07-29"
+            assert (offset, limit) == (1, 10)
+            return {"trade_date": "2026-07-29", "total": 3, "items": []}
+
+    repo = FakeDataOpsRepository()
+    client = TestClient(create_app(
+        db_path=tmp_path / "jobs.json", data_ops_repository=repo,
+        mootdx_quality_service=FakeMootdxQuality(), auto_start_minute5_monitor=False,
+        auto_start_quote_snapshot_monitor=False, auto_start_data_ops_scheduler=False,
+    ))
+
+    history = client.get("/api/data/mootdx/daily-quality/history?start_date=2026-07-01&end_date=2026-07-29")
+    gaps = client.get("/api/data/mootdx/daily-quality/gaps?trade_date=2026-07-29&offset=1&limit=10")
+    invalid = client.get("/api/data/mootdx/daily-quality/history?start_date=2026-07-01&end_date=2026-11-01")
+
+    assert history.status_code == gaps.status_code == 200
+    assert invalid.status_code == 400
+    assert repo.manual_runs == []
 
 
 def test_mootdx_daily_gap_operations_create_durable_requests_and_never_run_in_web(tmp_path) -> None:
