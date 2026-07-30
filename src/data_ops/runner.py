@@ -332,6 +332,9 @@ def main(argv: list[str] | None = None) -> int:
             task_group=args.task_group,
             log_dir=log_dir,
         ),
+        mootdx_reconcile_follow_up=lambda _request_id, trade_date: _queue_mootdx_residual_gap_verify(
+            repository, trade_date
+        ),
     )
     try:
         if args.once:
@@ -342,6 +345,33 @@ def main(argv: list[str] | None = None) -> int:
         logging.exception("data ops runner failed")
         return 1
     return 0
+
+
+def _queue_mootdx_residual_gap_verify(repository: Any, trade_date: date) -> str | None:
+    """Queue one same-day Baostock verification for remaining Mootdx gaps.
+
+    This is intentionally a verification-only follow-up: writing with Baostock
+    remains an explicit, separately audited manual operation.
+    """
+    from src.web.backend.mootdx_quality import MootdxQualityService
+
+    quality = MootdxQualityService(client=repository.client).daily_quality(
+        start_date=trade_date, end_date=trade_date, missing_limit=10_000
+    )
+    items = [
+        {
+            "symbol": item["symbol"],
+            "start_date": trade_date.isoformat(),
+            "end_date": trade_date.isoformat(),
+            "trade_dates": [trade_date.isoformat()],
+            "evidence": item["evidence"],
+        }
+        for item in quality["missing_details"]
+        if trade_date.isoformat() in item["missing_dates"]
+    ]
+    if not items:
+        return None
+    return repository.request_manual_run("mootdx_daily_gap_verify", manual_override={"items": items})
 
 
 def _configure_logging(log_dir: str) -> None:
