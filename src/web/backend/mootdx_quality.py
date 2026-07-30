@@ -217,12 +217,28 @@ class MootdxQualityService:
         )
         return [{"reason": str(row[0]), "market": str(row[1]), "count": int(row[2])} for row in rows]
 
-    def daily_quality(self, *, lookback_days: int = 30, missing_limit: int = 200) -> dict[str, Any]:
-        calendar_rows = self._query(
-            "select date from trade_calendar where date <= (select max(trade_date) from mootdx_stock_kline where frequency = 'daily') "
-            "order by date desc limit %(limit)s",
-            {"limit": max(1, min(lookback_days, 180))},
-        )
+    def daily_quality(
+        self,
+        *,
+        lookback_days: int = 30,
+        missing_limit: int = 200,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> dict[str, Any]:
+        if (start_date is None) != (end_date is None):
+            raise ValueError("start_date and end_date must be provided together")
+        if start_date is not None and end_date is not None:
+            calendar_rows = self._query(
+                "select date from trade_calendar where date >= %(start_date)s and date <= %(end_date)s "
+                "order by date asc",
+                {"start_date": start_date, "end_date": end_date},
+            )
+        else:
+            calendar_rows = self._query(
+                "select date from trade_calendar where date <= (select max(trade_date) from mootdx_stock_kline where frequency = 'daily') "
+                "order by date desc limit %(limit)s",
+                {"limit": max(1, min(lookback_days, 180))},
+            )
         trade_dates = sorted({_to_date(row[0]) for row in calendar_rows if _to_date(row[0]) is not None})
         if not trade_dates:
             return _empty_daily_quality()
@@ -362,7 +378,26 @@ class MootdxQualityService:
                 "gap_counts": gap_counts,
             },
             "daily_coverage": coverage,
-            "missing_details": missing_details[:max(1, min(missing_limit, 1000))],
+            "missing_details": missing_details[:max(1, min(missing_limit, 10_000 if start_date is not None else 1_000))],
+        }
+
+    def daily_history_summary(self, *, start_date: date, end_date: date) -> dict[str, Any]:
+        if start_date > end_date:
+            raise ValueError("start_date must not be after end_date")
+        quality = self.daily_quality(start_date=start_date, end_date=end_date, missing_limit=1)
+        return {
+            "range": {"start_date": start_date.isoformat(), "end_date": end_date.isoformat()},
+            "universe_policy": "current_active_non_st_listed_by_trade_date",
+            "items": quality["daily_coverage"],
+        }
+
+    def daily_gap_details(self, *, trade_date: date, offset: int, limit: int) -> dict[str, Any]:
+        quality = self.daily_quality(start_date=trade_date, end_date=trade_date, missing_limit=10_000)
+        items = quality["missing_details"]
+        return {
+            "trade_date": trade_date.isoformat(),
+            "total": len(items),
+            "items": items[offset:offset + limit],
         }
 
     def _query(self, query: str, params: dict[str, Any] | None = None) -> list[tuple]:

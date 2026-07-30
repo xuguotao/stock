@@ -386,6 +386,34 @@ def test_mootdx_quality_apis_return_quality_snapshots(tmp_path) -> None:
     assert daily_response.json()["summary"]["latest_trade_date"] == "2026-07-09"
 
 
+def test_mootdx_daily_history_quality_routes_are_read_only_and_bounded(tmp_path) -> None:
+    class FakeMootdxQuality:
+        def daily_history_summary(self, *, start_date, end_date):
+            assert start_date.isoformat() == "2026-07-01"
+            assert end_date.isoformat() == "2026-07-29"
+            return {"items": [{"trade_date": "2026-07-29", "missing_symbols": 3}]}
+
+        def daily_gap_details(self, *, trade_date, offset, limit):
+            assert trade_date.isoformat() == "2026-07-29"
+            assert (offset, limit) == (1, 10)
+            return {"trade_date": "2026-07-29", "total": 3, "items": []}
+
+    repo = FakeDataOpsRepository()
+    client = TestClient(create_app(
+        db_path=tmp_path / "jobs.json", data_ops_repository=repo,
+        mootdx_quality_service=FakeMootdxQuality(), auto_start_minute5_monitor=False,
+        auto_start_quote_snapshot_monitor=False, auto_start_data_ops_scheduler=False,
+    ))
+
+    history = client.get("/api/data/mootdx/daily-quality/history?start_date=2026-07-01&end_date=2026-07-29")
+    gaps = client.get("/api/data/mootdx/daily-quality/gaps?trade_date=2026-07-29&offset=1&limit=10")
+    invalid = client.get("/api/data/mootdx/daily-quality/history?start_date=2026-07-01&end_date=2026-11-01")
+
+    assert history.status_code == gaps.status_code == 200
+    assert invalid.status_code == 400
+    assert repo.manual_runs == []
+
+
 def test_mootdx_daily_gap_operations_create_durable_requests_and_never_run_in_web(tmp_path) -> None:
     calls = []
 

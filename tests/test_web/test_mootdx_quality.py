@@ -169,6 +169,33 @@ def test_classify_missing_block_uses_verified_baostock_no_data() -> None:
     assert recommendation == "无需回补"
 
 
+def test_daily_history_summary_uses_an_explicit_bounded_date_range() -> None:
+    from src.web.backend.mootdx_quality import MootdxQualityService
+
+    service = MootdxQualityService(client=object())
+    captured = {}
+    service.daily_quality = lambda **kwargs: captured.update(kwargs) or {"daily_coverage": [{"trade_date": "2026-07-29"}]}  # type: ignore[method-assign]
+
+    result = service.daily_history_summary(start_date=date(2026, 7, 1), end_date=date(2026, 7, 29))
+
+    assert captured == {"start_date": date(2026, 7, 1), "end_date": date(2026, 7, 29), "missing_limit": 1}
+    assert result["range"] == {"start_date": "2026-07-01", "end_date": "2026-07-29"}
+    assert result["universe_policy"] == "current_active_non_st_listed_by_trade_date"
+
+
+def test_daily_gap_details_paginates_one_trade_date_only() -> None:
+    from src.web.backend.mootdx_quality import MootdxQualityService
+
+    service = MootdxQualityService(client=object())
+    captured = {}
+    service.daily_quality = lambda **kwargs: captured.update(kwargs) or {"missing_details": [{"symbol": "a"}, {"symbol": "b"}]}  # type: ignore[method-assign]
+
+    result = service.daily_gap_details(trade_date=date(2026, 7, 29), offset=1, limit=1)
+
+    assert captured == {"start_date": date(2026, 7, 29), "end_date": date(2026, 7, 29), "missing_limit": 10_000}
+    assert result == {"trade_date": "2026-07-29", "total": 2, "items": [{"symbol": "b"}]}
+
+
 def test_classify_missing_block_keeps_baostock_error_for_review() -> None:
     previous, missing, following = date(2026, 6, 23), date(2026, 6, 24), date(2026, 6, 25)
 
