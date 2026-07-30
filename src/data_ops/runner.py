@@ -6,7 +6,7 @@ import argparse
 import logging
 import sys
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from time import perf_counter, sleep
 from typing import Any, Callable
@@ -74,6 +74,7 @@ class DataOpsRunner:
         clock: Callable[[], datetime] | None = None,
         monotonic: Callable[[], float] | None = None,
         is_trading_day: Callable[[Any], bool] | None = None,
+        mootdx_reconcile_follow_up: Callable[[str, date], Any] | None = None,
     ) -> None:
         self.repository = repository
         self.handlers = handlers
@@ -81,6 +82,7 @@ class DataOpsRunner:
         self.clock = clock or datetime.now
         self.monotonic = monotonic or perf_counter
         self.is_trading_day = is_trading_day or TradingScheduler().is_trading_day
+        self.mootdx_reconcile_follow_up = mootdx_reconcile_follow_up
 
     def run_once(self) -> dict[str, int]:
         self.repository.ensure_tables()
@@ -207,6 +209,7 @@ class DataOpsRunner:
                         error="",
                         now=self.clock(),
                     )
+            self._run_mootdx_reconcile_follow_up(manual_request)
             if manual_request is None and task_config.manual_trigger:
                 self.repository.consume_manual_trigger(
                     task_config.task_key,
@@ -214,6 +217,21 @@ class DataOpsRunner:
                     now=self.clock(),
                 )
         return {"executed": executed, "failed": failed, "skipped": skipped}
+
+    def _run_mootdx_reconcile_follow_up(self, manual_request: Any | None) -> None:
+        """Queue a residual-gap verification without changing the reconcile outcome."""
+        if manual_request is None or manual_request.task_key != "mootdx_daily_kline_reconcile":
+            return
+        params = manual_request.params
+        if set(params) != {"trade_date"}:
+            return
+        follow_up = self.mootdx_reconcile_follow_up
+        if not callable(follow_up):
+            return
+        try:
+            follow_up(manual_request.request_id, date.fromisoformat(str(params["trade_date"])))
+        except Exception:  # noqa: BLE001 - a diagnostic follow-up cannot alter the terminal reconcile audit.
+            logging.exception("mootdx reconcile residual-gap verification follow-up failed")
 
     def _assert_task_runtime_compatibility(self, task_key: str) -> None:
         if task_key not in MOOTDX_KLINE_CONTRACT_TASK_KEYS:
@@ -314,6 +332,9 @@ def main(argv: list[str] | None = None) -> int:
             task_group=args.task_group,
             log_dir=log_dir,
         ),
+        mootdx_reconcile_follow_up=lambda _request_id, trade_date: _queue_mootdx_residual_gap_verify(
+            repository, trade_date
+        ),
     )
     try:
         if args.once:
@@ -324,6 +345,33 @@ def main(argv: list[str] | None = None) -> int:
         logging.exception("data ops runner failed")
         return 1
     return 0
+
+
+def _queue_mootdx_residual_gap_verify(repository: Any, trade_date: date) -> str | None:
+    """Queue one same-day Baostock verification for remaining Mootdx gaps.
+
+    This is intentionally a verification-only follow-up: writing with Baostock
+    remains an explicit, separately audited manual operation.
+    """
+    from src.web.backend.mootdx_quality import MootdxQualityService
+
+    quality = MootdxQualityService(client=repository.client).daily_quality(
+        start_date=trade_date, end_date=trade_date, missing_limit=10_000
+    )
+    items = [
+        {
+            "symbol": item["symbol"],
+            "start_date": trade_date.isoformat(),
+            "end_date": trade_date.isoformat(),
+            "trade_dates": [trade_date.isoformat()],
+            "evidence": item["evidence"],
+        }
+        for item in quality["missing_details"]
+        if trade_date.isoformat() in item["missing_dates"]
+    ]
+    if not items:
+        return None
+    return repository.request_manual_run("mootdx_daily_gap_verify", manual_override={"items": items})
 
 
 def _configure_logging(log_dir: str) -> None:
