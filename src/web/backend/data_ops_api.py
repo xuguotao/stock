@@ -87,6 +87,12 @@ class DataOpsManualRunRequest(BaseModel):
     manual_override: dict[str, Any] = Field(default_factory=dict)
 
 
+class MootdxDailyKlineReconcileManualOverrideRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trade_date: date
+
+
 class QuoteSnapshotManualOverrideRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -160,6 +166,11 @@ class QuoteSnapshotMonitorRequest(BaseModel):
 
 
 def validated_manual_override(task_key: str, manual_override: dict[str, Any]) -> dict[str, Any]:
+    if task_key == "mootdx_daily_kline_reconcile":
+        try:
+            return MootdxDailyKlineReconcileManualOverrideRequest.model_validate(manual_override).model_dump(mode="json")
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
     if not manual_override:
         return {}
     try:

@@ -237,6 +237,49 @@ def test_data_ops_run_once_rejects_uncontracted_override(tmp_path) -> None:
     assert repo.manual_runs == []
 
 
+def test_data_ops_run_once_persists_reconcile_trade_date_only(tmp_path) -> None:
+    repo = FakeDataOpsRepository()
+    repo.configs["mootdx_daily_kline_reconcile"] = DataOpsTaskConfig(
+        task_key="mootdx_daily_kline_reconcile",
+        enabled=True,
+        schedule_kind="daily_time",
+        schedule_config={"time": "16:05"},
+    )
+
+    response = TestClient(_app(repo, tmp_path)).post(
+        "/api/data/ops-tasks/mootdx_daily_kline_reconcile/run-once",
+        json={"manual_override": {"trade_date": "2026-07-29"}},
+    )
+
+    assert response.status_code == 200
+    assert repo.manual_runs == [("mootdx_daily_kline_reconcile", {"trade_date": "2026-07-29"})]
+
+
+def test_data_ops_run_once_rejects_reconcile_scope_expansion(tmp_path) -> None:
+    rejected_overrides = (
+        {},
+        {"trade_date": "2026-07-29", "limit": 1},
+        {"trade_date": "2026-07-29", "symbols": ["000001.SZ"]},
+        {"trade_date": "2026-07-29", "start_date": "2026-07-01"},
+    )
+    for override in rejected_overrides:
+        repo = FakeDataOpsRepository()
+        repo.configs["mootdx_daily_kline_reconcile"] = DataOpsTaskConfig(
+            task_key="mootdx_daily_kline_reconcile",
+            enabled=True,
+            schedule_kind="daily_time",
+            schedule_config={"time": "16:05"},
+        )
+
+        response = TestClient(_app(repo, tmp_path)).post(
+            "/api/data/ops-tasks/mootdx_daily_kline_reconcile/run-once",
+            json={"manual_override": override},
+        )
+
+        assert response.status_code == 422
+        assert repo.manual_runs == []
+
+
 def test_data_ops_manual_request_contract_rejects_unknown_fields(tmp_path) -> None:
     repo = FakeDataOpsRepository()
     repo.configs["minute5_intraday_sync"] = DataOpsTaskConfig(
