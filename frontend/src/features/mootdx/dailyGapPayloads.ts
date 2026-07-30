@@ -32,22 +32,23 @@ export function createDailyGapVerifyPayload(items: DailyGapDisplayItem[]): Daily
   }))
 }
 
-export function createDailyGapPreciseRepairPayload(items: DailyGapDisplayItem[]): DailyGapPayloadItem[] {
-  return items.flatMap((item) => item.block_missing_dates
-    .filter((tradeDate) => item.verification_by_date[tradeDate] === 'available')
-    .map((tradeDate) => ({
+export function createDailyGapPreciseRepairPayload(items: DailyGapDisplayItem[], selectedTradeDate: string): DailyGapPayloadItem[] {
+  return items
+    .filter((item) => item.verification_by_date[selectedTradeDate] === 'available')
+    .map((item) => ({
       symbol: item.symbol,
-      start_date: tradeDate,
-      end_date: tradeDate,
+      start_date: selectedTradeDate,
+      end_date: selectedTradeDate,
       evidence: item.evidence,
-    })))
+    }))
 }
 
 export function createDailyGapPreciseRepairBatches(
   items: DailyGapDisplayItem[],
+  selectedTradeDate: string,
   batchSize = 100,
 ): DailyGapPayloadItem[][] {
-  const payload = createDailyGapPreciseRepairPayload(items)
+  const payload = createDailyGapPreciseRepairPayload(items, selectedTradeDate)
   return Array.from(
     { length: Math.ceil(payload.length / batchSize) },
     (_, index) => payload.slice(index * batchSize, (index + 1) * batchSize),
