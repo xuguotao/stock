@@ -192,6 +192,16 @@ refresh_stock_universe_profiles(
 
 日线主同步只请求 Mootdx。Mootdx 未返回目标日有效数据时保留为待核验缺口，不在主同步中调用 Baostock。`mootdx_daily_gap_verify` durable task 使用一个任务级 Baostock 会话写入 `available`、`no_data` 或 `error` 证据；`mootdx_daily_gap_repair` 只消费完整 `available` 证据，以 `source='baostock'` 写入 `mootdx_stock_kline`。两类任务均由 maintenance runner 审计消费。
 
+### 历史日线缺口的受控恢复
+
+先在“日线质量”页运行只读历史盘点。页面按 90 天窗口读取当前可维护股票池（当前有效、非 ST、且上市日不晚于目标日）的覆盖汇总；盘点不会创建手工请求或写入数据。
+
+经人工确认后，单个交易日的恢复顺序固定如下：记录执行前覆盖；创建一次 `mootdx_daily_kline_reconcile`，且手工参数只能为 `trade_date`；按返回的 `request_id` 轮询终态并记录 runner、sync、ingest 审计；刷新同日覆盖。该任务只请求该日缺失标的，数据源为 Mootdx。
+
+只有 Mootdx 终态后仍存在残余缺口，且经过单独人工确认时，才可对残余的同一股票、同一交易日创建 Baostock 核验与精准回补。精准回补只使用当前选中日期的 `available` 证据，不能携带同一股票的其他历史日期。任何日期失败、出现意外范围或审计缺失时，停止后续日期，不自动重试。
+
+该功能不需要表迁移或调度变更；发布时必须同时更新 Web 与 maintenance runner，并按既有维护流程重启 maintenance runner 后再创建日期定向请求。
+
 ### 研究复权的历史日线基线
 
 `mootdx_stock_kline.ingest_seq=0` 表示全局入库序号启用前已经存在的历史日线。它不属于后续增量消费范围：增量研究复权只读取关联 `mootdx_ingestion_runs` 且状态为 `succeeded` 的非零序号。
