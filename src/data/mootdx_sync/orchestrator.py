@@ -173,12 +173,17 @@ def sync_mootdx_offline_data(
                     inserted[table] = inserted.get(table, 0)
                     continue
                 rows_to_insert = _clickhouse_helpers._with_ingest_seq(rows, ingest_seq) if table == "mootdx_stock_kline" else rows
+                write_started_at = perf_counter()
                 _clickhouse_helpers._insert_rows(clickhouse, table, rows_to_insert)
+                if table == "mootdx_stock_kline" and task == "stock_kline_daily":
+                    diagnostics.setdefault("stock_kline_daily", {}).setdefault("timings", {})["insert_seconds"] = round(perf_counter() - write_started_at, 3)
                 inserted[table] = inserted.get(table, 0) + len(rows)
                 if table == "mootdx_stock_catalog":
                     clickhouse.execute("optimize table mootdx_stock_catalog final")
                 if table == "mootdx_stock_kline" and task == "stock_kline_daily":
+                    optimize_started_at = perf_counter()
                     _clickhouse_helpers._optimize_stock_kline_partitions(clickhouse, rows)
+                    diagnostics.setdefault("stock_kline_daily", {}).setdefault("timings", {})["optimize_seconds"] = round(perf_counter() - optimize_started_at, 3)
             if task == "xdxr" and diagnostics.get("xdxr", {}).get("circuit_breaker_triggered"):
                 failed[task] = "RuntimeError: XDXR circuit breaker triggered after 3 consecutive symbol errors"
             if task == "stock_kline_daily" and reconciliation_diagnostics is not None:

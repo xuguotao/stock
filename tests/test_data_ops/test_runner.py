@@ -567,6 +567,44 @@ def test_runner_progress_callback_writes_heartbeat_updates() -> None:
     assert any('"message":"读取数据"' in heartbeat[3] for heartbeat in repo.heartbeats)
 
 
+def test_runner_progress_callback_throttles_intermediate_heartbeats_but_keeps_terminal_update() -> None:
+    repo = FakeRepository(
+        DataOpsTaskConfig(
+            task_key="quality_snapshot",
+            enabled=True,
+            schedule_kind="interval",
+            schedule_config={"interval_seconds": 0},
+        )
+    )
+    monotonic_values = iter([0.0, 1.0, 4.9, 5.0, 5.1])
+
+    def handler(params):
+        progress = params["progress"]
+        progress(10, "fetching", "first", processed=1, total=10)
+        progress(20, "fetching", "suppressed", processed=2, total=10)
+        progress(30, "fetching", "suppressed", processed=3, total=10)
+        progress(40, "fetching", "interval", processed=4, total=10)
+        progress(90, "completed", "terminal", processed=10, total=10)
+        return {"rows": 1}
+
+    runner = DataOpsRunner(
+        repository=repo,
+        handlers={"quality_snapshot": handler},
+        config=DataOpsRunnerConfig(runner_id="runner-a", once=True),
+        clock=lambda: datetime(2026, 6, 12, 10, 0),
+        monotonic=lambda: next(monotonic_values),
+        is_trading_day=lambda value: True,
+    )
+
+    runner.run_once()
+
+    progress_messages = [heartbeat[3] for heartbeat in repo.heartbeats if '"stage"' in heartbeat[3]]
+    assert sum('"message":"first"' in message for message in progress_messages) == 1
+    assert sum('"message":"interval"' in message for message in progress_messages) == 1
+    assert sum('"message":"terminal"' in message for message in progress_messages) == 1
+    assert not any('"message":"suppressed"' in message for message in progress_messages)
+
+
 def test_realtime_runner_only_executes_realtime_task_group() -> None:
     repo = FakeRepository([
         DataOpsTaskConfig(

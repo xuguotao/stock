@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta
+from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
@@ -70,6 +71,20 @@ def _daily_kline_rows(
     baostock_counts = {"available": 0, "no_data": 0, "error": 0}
     retry_success_count = 0
     effective_offsets = (backfill_offset,) if mode == "backfill" else offsets
+    timings = {
+        "fetch_seconds": 0.0,
+        "fetch_calls": 0,
+        "normalize_seconds": 0.0,
+        "progress_seconds": 0.0,
+        "progress_calls": 0,
+    }
+
+    def report_progress(percent: int, stage: str, message: str, **extra: Any) -> None:
+        started_at = perf_counter()
+        _progress(progress, percent, stage, message, **extra)
+        timings["progress_seconds"] += perf_counter() - started_at
+        timings["progress_calls"] += 1
+
     status_by_symbol = _latest_symbol_data_status_records(client, data_kind="stock_kline_daily")
     skipped_no_data_symbols = [] if recheck_no_data else [
         symbol
@@ -78,7 +93,7 @@ def _daily_kline_rows(
     ]
     active_symbols = [symbol for symbol in symbols if symbol not in set(skipped_no_data_symbols)]
     for symbol_index, symbol in enumerate(active_symbols, start=1):
-        _progress(progress, 20 + int((symbol_index - 1) / max(1, len(active_symbols)) * 70), "stock_kline_daily", f"同步日线 {symbol}", processed=symbol_index - 1, total=len(active_symbols))
+        report_progress(20 + int((symbol_index - 1) / max(1, len(active_symbols)) * 70), "stock_kline_daily", f"同步日线 {symbol}", processed=symbol_index - 1, total=len(active_symbols))
         attempts = []
         symbol_rows: list[tuple] = []
         symbol_dropped = 0
@@ -86,8 +101,13 @@ def _daily_kline_rows(
         fetch_end = end_date or trade_date
         for attempt_index, offset in enumerate(effective_offsets):
             try:
+                fetch_started_at = perf_counter()
                 frame = source.fetch_bars(symbol, fetch_start, fetch_end, "daily", offset=offset)
+                timings["fetch_seconds"] += perf_counter() - fetch_started_at
+                timings["fetch_calls"] += 1
             except Exception as exc:  # noqa: BLE001 - symbol-level failures should not fail the whole daily task.
+                timings["fetch_seconds"] += perf_counter() - fetch_started_at
+                timings["fetch_calls"] += 1
                 attempts.append({
                     "offset": offset,
                     "status": "error",
@@ -95,6 +115,7 @@ def _daily_kline_rows(
                     "message": str(exc)[:160],
                 })
                 continue
+            normalize_started_at = perf_counter()
             candidate_rows = _stock_kline_rows_from_frame(frame, frequency="daily")
             valid_rows, invalid_count = _filter_stock_kline_rows(
                 candidate_rows,
@@ -102,6 +123,7 @@ def _daily_kline_rows(
                 start_date=start_date if mode == "backfill" else None,
                 end_date=end_date if mode == "backfill" else None,
             )
+            timings["normalize_seconds"] += perf_counter() - normalize_started_at
             symbol_dropped += invalid_count
             if valid_rows:
                 attempts.append({"offset": offset, "status": "success", "rows": len(valid_rows), "dropped_rows": invalid_count})
@@ -147,6 +169,7 @@ def _daily_kline_rows(
         _insert_symbol_data_status_rows(client, status_rows)
     if verification_rows and client is not None:
         client.execute("insert into mootdx_daily_gap_verifications values", verification_rows)
+    report_progress(90, "stock_kline_daily", "日线同步完成", processed=len(active_symbols), total=len(active_symbols))
     if diagnostics is not None:
         requested_count = len(active_symbols)
         loaded_symbol_count = len({row[3] for row in rows})
@@ -177,10 +200,18 @@ def _daily_kline_rows(
             "empty_symbols_sample": empty_symbols[:20],
             "failed_symbols_sample": failed_symbols[:20],
             "baostock": baostock_counts,
+            "timings": {
+                "fetch_seconds": round(timings["fetch_seconds"], 3),
+                "fetch_calls": timings["fetch_calls"],
+                "normalize_seconds": round(timings["normalize_seconds"], 3),
+                "progress_seconds": round(timings["progress_seconds"], 3),
+                "progress_calls": timings["progress_calls"],
+                "insert_seconds": 0.0,
+                "optimize_seconds": 0.0,
+            },
         }
         daily_diagnostics["audit"] = _daily_kline_audit(daily_diagnostics)
         diagnostics.setdefault("stock_kline_daily", {}).update(daily_diagnostics)
-    _progress(progress, 90, "stock_kline_daily", "日线同步完成", processed=len(active_symbols), total=len(active_symbols))
     return rows
 
 

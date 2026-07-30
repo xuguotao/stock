@@ -1345,6 +1345,27 @@ def test_stock_kline_daily_retries_empty_symbol_with_larger_offsets() -> None:
     assert any("optimize table mootdx_stock_kline partition" in sql.lower() for sql in client.sql)
 
 
+def test_stock_kline_daily_records_phase_timings_in_existing_diagnostics() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    result = sync_mootdx_offline_data(
+        client=FakeClickHouse(),
+        source=FakeSource(),
+        symbols=["000001.SZ"],
+        trade_date=date(2026, 7, 9),
+        tasks=["stock_kline_daily"],
+        ensure_tables=False,
+        progress=lambda *_args, **_kwargs: None,
+    )
+
+    timings = result["diagnostics"]["stock_kline_daily"]["timings"]
+    assert timings["fetch_calls"] == 1
+    assert timings["progress_calls"] >= 2
+    for name in ("fetch_seconds", "normalize_seconds", "progress_seconds", "insert_seconds", "optimize_seconds"):
+        assert isinstance(timings[name], float)
+        assert timings[name] >= 0.0
+
+
 def test_stock_kline_daily_records_failed_symbols_without_failing_task() -> None:
     from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
 

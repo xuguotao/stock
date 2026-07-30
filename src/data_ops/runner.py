@@ -8,7 +8,7 @@ import sys
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from time import sleep
+from time import perf_counter, sleep
 from typing import Any, Callable
 
 from src.data_ops.config import load_data_ops_config
@@ -61,6 +61,7 @@ class DataOpsRunnerConfig:
     task_key: str | None = None
     task_group: str | None = None
     log_dir: str = "logs"
+    progress_heartbeat_interval_seconds: float = 5.0
 
 
 class DataOpsRunner:
@@ -71,12 +72,14 @@ class DataOpsRunner:
         handlers: dict[str, TaskHandler],
         config: DataOpsRunnerConfig,
         clock: Callable[[], datetime] | None = None,
+        monotonic: Callable[[], float] | None = None,
         is_trading_day: Callable[[Any], bool] | None = None,
     ) -> None:
         self.repository = repository
         self.handlers = handlers
         self.config = config
         self.clock = clock or datetime.now
+        self.monotonic = monotonic or perf_counter
         self.is_trading_day = is_trading_day or TradingScheduler().is_trading_day
 
     def run_once(self) -> dict[str, int]:
@@ -225,7 +228,18 @@ class DataOpsRunner:
         return task_key in TASK_GROUPS[self.config.task_group]
 
     def _progress_callback(self, task_key: str) -> Callable[..., None]:
+        last_durable_write_at: float | None = None
+
         def report(percent: int, stage: str, message: str, *, processed: int | None = None, total: int | None = None) -> None:
+            nonlocal last_durable_write_at
+            now_monotonic = self.monotonic()
+            is_terminal = percent >= 90
+            interval_elapsed = (
+                last_durable_write_at is None
+                or now_monotonic - last_durable_write_at >= self.config.progress_heartbeat_interval_seconds
+            )
+            if not is_terminal and not interval_elapsed:
+                return
             self.repository.write_heartbeat(
                 self.config.runner_id,
                 task_key,
@@ -239,6 +253,7 @@ class DataOpsRunner:
                 ),
                 now=self.clock(),
             )
+            last_durable_write_at = now_monotonic
 
         return report
 
