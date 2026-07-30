@@ -35,6 +35,7 @@ def build_default_handlers(
     stock_universe_profile_runner: Callable[..., dict[str, Any]] | None = None,
     research_adjustment_refresh_runner: Callable[..., dict[str, Any]] | None = None,
     mootdx_daily_gap_verify_runner: Callable[..., dict[str, Any]] | None = None,
+    mootdx_daily_gap_repair_runner: Callable[..., dict[str, Any]] | None = None,
     mootdx_daily_gap_review_writer: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, TaskHandler]:
     if stock_master_runner is None:
@@ -91,6 +92,10 @@ def build_default_handlers(
         from src.data.mootdx_clickhouse_sync import verify_mootdx_daily_gaps
 
         mootdx_daily_gap_verify_runner = verify_mootdx_daily_gaps
+    if mootdx_daily_gap_repair_runner is None:
+        from src.data.mootdx_clickhouse_sync import repair_mootdx_daily_gaps
+
+        mootdx_daily_gap_repair_runner = repair_mootdx_daily_gaps
     if mootdx_daily_gap_review_writer is None:
         mootdx_daily_gap_review_writer = write_mootdx_daily_gap_review
     if stock_universe_profile_runner is None:
@@ -133,7 +138,7 @@ def build_default_handlers(
             quality_snapshot_writer=quality_snapshot_writer,
             quote_rollup_runner=quote_rollup_runner,
         ),
-        "mootdx_daily_gap_repair": lambda params: run_mootdx_daily_gap_repair(params, mootdx_sync_runner),
+        "mootdx_daily_gap_repair": lambda params: run_mootdx_daily_gap_repair(params, mootdx_daily_gap_repair_runner),
         "mootdx_daily_gap_verify": lambda params: run_mootdx_daily_gap_verify(params, mootdx_daily_gap_verify_runner),
         "mootdx_daily_gap_review": lambda params: run_mootdx_daily_gap_review(params, mootdx_daily_gap_review_writer),
         **{
@@ -154,19 +159,7 @@ def build_default_handlers(
 def run_mootdx_daily_gap_repair(params: dict[str, Any], runner: Callable[..., dict[str, Any]]) -> dict[str, Any]:
     items = _daily_gap_items(params)
     progress = params.get("progress")
-    results = []
-    for index, item in enumerate(items, start=1):
-        if callable(progress):
-            progress(int((index - 1) / len(items) * 100), "backfilling", f"回补 {item.symbol} {item.start_date} 至 {item.end_date}", processed=index - 1, total=len(items))
-        sync = runner(symbols=[item.symbol], tasks=["stock_kline_daily"], trade_date=item.end_date,
-                      daily_mode="backfill", start_date=item.start_date, end_date=item.end_date,
-                      recheck_no_data=True, progress=None)
-        results.append({"item": _daily_gap_item_json(item), "sync": sync})
-        if sync.get("failed"):
-            raise RuntimeError(f"Mootdx 日线回补失败: {sync['failed']}")
-    if callable(progress):
-        progress(100, "completed", "日线定向回补完成", processed=len(items), total=len(items))
-    return {"items": results, "requested_items": len(items)}
+    return runner(items=items, progress=progress if callable(progress) else None)
 
 
 def run_mootdx_daily_gap_verify(params: dict[str, Any], runner: Callable[..., dict[str, Any]]) -> dict[str, Any]:

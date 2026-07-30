@@ -181,7 +181,7 @@ refresh_stock_universe_profiles(
 
 - `active`：最近请求成功，连续失败数清零。
 - `temporary_failed`：源端请求异常，保留首次发现时间并累加连续失败数。
-- `no_data`：所有 offset 都为空；默认跳过，但满 30 天后会自动复查。
+- `no_data`：已由独立状态工作流显式确认目标日无有效成交日线；默认跳过，但满 30 天后会自动复查。日线缺口的 Baostock `no_data` 证据保存在 `mootdx_daily_gap_verifications`，主同步不会据 Mootdx 空结果或无效行直接推断该状态。
 - `disabled`：仅供人工明确停用，自动任务不请求。
 
 每次 catalog 和日线同步都会返回 `diagnostics.*.audit`：
@@ -190,7 +190,7 @@ refresh_stock_universe_profiles(
 - `degraded`：目录总量相对上一快照变化超过 2%，或日线覆盖低于 99.5%、存在单标的请求失败、存在被过滤的无效行。
 - `failed`：目录源端为空，或日线覆盖低于 98%。`data_ops` 会将该运行标记为失败；详细原因仍保留在 mootdx 运行记录中。
 
-日线请求成功但未返回目标日有效数据时，任务会按需调用 Baostock 复查相同标的和日期范围，不会启动独立 Baostock 定时任务。复查有数据则以 `source='baostock'` 写回 `mootdx_stock_kline`；无数据和查询错误分别写入 `mootdx_daily_gap_verifications`，供日线质量页判定。
+日线主同步只请求 Mootdx。Mootdx 未返回目标日有效数据时保留为待核验缺口，不在主同步中调用 Baostock。`mootdx_daily_gap_verify` durable task 使用一个任务级 Baostock 会话写入 `available`、`no_data` 或 `error` 证据；`mootdx_daily_gap_repair` 只消费完整 `available` 证据，以 `source='baostock'` 写入 `mootdx_stock_kline`。两类任务均由 maintenance runner 审计消费。
 
 ### 研究复权的历史日线基线
 

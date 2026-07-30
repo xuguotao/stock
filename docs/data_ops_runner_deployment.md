@@ -70,12 +70,21 @@ order by position;
 在步骤 3 等待期间可使用以下只读 SQL 观察闸门是否已排空：
 
 ```sql
-select task_key, run_id, status, started_at, finished_at, error
-from data_ops_task_runs final
+select
+    run_id,
+    any(task_key) as grouped_task_key,
+    min(started_at) as run_started_at,
+    max(finished_at) as terminal_finished_at,
+    argMax(status, (isNotNull(finished_at), finished_at, started_at)) as latest_status,
+    argMax(error, (isNotNull(finished_at), finished_at, started_at)) as error
+from data_ops_task_runs
 where task_key in ('mootdx_daily_kline_sync', 'mootdx_daily_kline_reconcile', 'mootdx_daily_gap_repair')
-  and status = 'running'
-order by started_at desc;
+group by run_id
+having countIf(finished_at is not null) = 0
+order by run_started_at desc;
 ```
+
+`data_ops_task_runs` is an append-only `MergeTree`: a started row and its terminal row share the same `run_id`. Do not use `FINAL where status = 'running'` to decide whether work is still in flight; a terminal record for the same `run_id` is the authoritative closure signal.
 
 ## 冒烟测试
 

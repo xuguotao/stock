@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+from contextlib import contextmanager
 from datetime import date, datetime
 from types import SimpleNamespace
 
@@ -127,6 +128,39 @@ class FourteenColumnKlineClickHouse(IngestionSequenceClickHouse):
                 if len(row) != len(self.kline_columns):
                     raise RuntimeError(f"Expected {len(self.kline_columns)} columns, got {len(row)}")
         return super().execute(sql, params)
+
+
+class AvailableGapEvidenceClickHouse(FourteenColumnKlineClickHouse):
+    """A schema-aware double exposing the latest durable verification evidence."""
+
+    def __init__(self, evidence: list[tuple[str, date, str]]) -> None:
+        super().__init__()
+        self.evidence = evidence
+
+    def execute(self, sql: str, params=None):
+        result = super().execute(sql, params)
+        if "from mootdx_daily_gap_verifications" in sql.lower():
+            return self.evidence
+        return result
+
+
+class SessionBaostockBars:
+    def __init__(self, frame: pd.DataFrame | dict[str, pd.DataFrame]) -> None:
+        self._frame = frame
+        self.calls: list[str] = []
+
+    @contextmanager
+    def daily_session(self):
+        self.calls.append("login")
+        try:
+            yield self
+        finally:
+            self.calls.append("logout")
+
+    def fetch_daily_bars(self, symbol, start_date, end_date):
+        if isinstance(self._frame, dict):
+            return self._frame[symbol].copy()
+        return self._frame.copy()
 
 
 def test_kline_writer_rejects_legacy_13_column_row_with_contract_diagnostic() -> None:
@@ -365,6 +399,164 @@ def test_verify_daily_gaps_only_persists_the_explicit_missing_trading_dates() ->
     rows = next(rows for sql, rows in client.inserts if "insert into mootdx_daily_gap_verifications" in sql.lower())
     assert [row[4] for row in rows] == [date(2026, 7, 10), date(2026, 7, 13)]
     assert result["no_data"] == 2
+
+
+def test_verify_daily_gaps_reuses_one_baostock_session_for_multiple_items() -> None:
+    from src.data.mootdx_clickhouse_sync import verify_mootdx_daily_gaps
+
+    source = SessionBaostockBars(pd.DataFrame())
+    verify_mootdx_daily_gaps(
+        client=FakeClickHouse(),
+        baostock_source=source,
+        items=[
+            SimpleNamespace(symbol="000001.SZ", start_date=date(2026, 7, 20), end_date=date(2026, 7, 20), trade_dates=None),
+            SimpleNamespace(symbol="000002.SZ", start_date=date(2026, 7, 20), end_date=date(2026, 7, 20), trade_dates=None),
+        ],
+    )
+
+    assert source.calls == ["login", "logout"]
+
+
+def test_verify_daily_gaps_records_one_symbol_error_without_aborting_other_items() -> None:
+    from src.data.mootdx_clickhouse_sync import verify_mootdx_daily_gaps
+
+    class MixedVerificationSource(SessionBaostockBars):
+        def fetch_daily_bars(self, symbol, start_date, end_date):
+            if symbol == "000001.SZ":
+                raise RuntimeError("network unavailable")
+            return super().fetch_daily_bars(symbol, start_date, end_date)
+
+    client = FakeClickHouse()
+    source = MixedVerificationSource(pd.DataFrame())
+    result = verify_mootdx_daily_gaps(
+        client=client,
+        baostock_source=source,
+        items=[
+            SimpleNamespace(symbol="000001.SZ", start_date=date(2026, 7, 20), end_date=date(2026, 7, 20), trade_dates=None),
+            SimpleNamespace(symbol="000002.SZ", start_date=date(2026, 7, 20), end_date=date(2026, 7, 20), trade_dates=None),
+        ],
+    )
+
+    rows = next(rows for sql, rows in client.inserts if "insert into mootdx_daily_gap_verifications" in sql.lower())
+    assert [row[5] for row in rows] == ["error", "no_data"]
+    assert result["requested_items"] == 2
+    assert result["available"] == 0
+    assert result["no_data"] == 1
+    assert result["error"] == 1
+    assert source.calls == ["login", "logout"]
+
+
+def test_repair_daily_gaps_writes_only_latest_available_baostock_evidence() -> None:
+    from src.data.mootdx_clickhouse_sync import repair_mootdx_daily_gaps
+
+    target_date = date(2026, 7, 20)
+    client = AvailableGapEvidenceClickHouse([("000001.SZ", target_date, "available")])
+    source = SessionBaostockBars(pd.DataFrame([{
+        "date": target_date, "symbol": "000001.SZ", "open": 10.1, "high": 10.8,
+        "low": 10.0, "close": 10.5, "volume": 100, "amount": 1234.5, "tradestatus": 1,
+    }]))
+
+    result = repair_mootdx_daily_gaps(
+        client=client,
+        baostock_source=source,
+        items=[SimpleNamespace(symbol="000001.SZ", start_date=target_date, end_date=target_date, trade_dates=[target_date])],
+    )
+
+    rows = next(rows for sql, rows in client.inserts if "insert into mootdx_stock_kline" in sql.lower())
+    assert result["inserted"] == {"mootdx_stock_kline": 1}
+    assert len(rows[0]) == 14
+    assert rows[0][10] == "baostock"
+    assert source.calls == ["login", "logout"]
+    assert any(
+        row[5] == "succeeded" and row[2] == "mootdx_daily_gap_repair"
+        for sql, values in client.inserts
+        if "insert into mootdx_ingestion_runs" in sql.lower()
+        for row in values
+    )
+
+
+def test_repair_daily_gaps_rejects_unavailable_evidence_before_opening_baostock() -> None:
+    from src.data.mootdx_clickhouse_sync import repair_mootdx_daily_gaps
+
+    target_date = date(2026, 7, 20)
+    client = AvailableGapEvidenceClickHouse([("000001.SZ", target_date, "no_data")])
+    source = SessionBaostockBars(pd.DataFrame())
+
+    with pytest.raises(ValueError, match="latest available Baostock evidence"):
+        repair_mootdx_daily_gaps(
+            client=client,
+            baostock_source=source,
+            items=[SimpleNamespace(symbol="000001.SZ", start_date=target_date, end_date=target_date, trade_dates=[target_date])],
+        )
+
+    assert source.calls == []
+    assert not any("insert into mootdx_stock_kline" in sql.lower() for sql, _ in client.inserts)
+
+
+def test_repair_daily_gaps_reuses_one_baostock_session_for_multiple_items() -> None:
+    from src.data.mootdx_clickhouse_sync import repair_mootdx_daily_gaps
+
+    target_date = date(2026, 7, 20)
+    client = AvailableGapEvidenceClickHouse([
+        ("000001.SZ", target_date, "available"),
+        ("000002.SZ", target_date, "available"),
+    ])
+    source = SessionBaostockBars({
+        "000001.SZ": pd.DataFrame([{
+            "date": target_date, "symbol": "000001.SZ", "open": 10.1, "high": 10.8,
+            "low": 10.0, "close": 10.5, "volume": 100, "amount": 1234.5, "tradestatus": 1,
+        }]),
+        "000002.SZ": pd.DataFrame([{
+            "date": target_date, "symbol": "000002.SZ", "open": 20.1, "high": 20.8,
+            "low": 20.0, "close": 20.5, "volume": 200, "amount": 2234.5, "tradestatus": 1,
+        }]),
+    })
+
+    result = repair_mootdx_daily_gaps(
+        client=client,
+        baostock_source=source,
+        items=[
+            SimpleNamespace(symbol="000001.SZ", start_date=target_date, end_date=target_date, trade_dates=[target_date]),
+            SimpleNamespace(symbol="000002.SZ", start_date=target_date, end_date=target_date, trade_dates=[target_date]),
+        ],
+    )
+
+    assert result["inserted"] == {"mootdx_stock_kline": 2}
+    assert source.calls == ["login", "logout"]
+
+
+def test_repair_daily_gaps_marks_ingestion_audit_failed_when_write_fails() -> None:
+    from src.data.mootdx_clickhouse_sync import repair_mootdx_daily_gaps
+
+    class FailingRepairClient(AvailableGapEvidenceClickHouse):
+        def execute(self, sql: str, params=None):
+            if "insert into mootdx_stock_kline" in sql.lower():
+                raise RuntimeError("stock kline write failed")
+            return super().execute(sql, params)
+
+    target_date = date(2026, 7, 20)
+    client = FailingRepairClient([("000001.SZ", target_date, "available")])
+    source = SessionBaostockBars(pd.DataFrame([{
+        "date": target_date, "symbol": "000001.SZ", "open": 10.1, "high": 10.8,
+        "low": 10.0, "close": 10.5, "volume": 100, "amount": 1234.5, "tradestatus": 1,
+    }]))
+
+    with pytest.raises(RuntimeError, match="stock kline write failed"):
+        repair_mootdx_daily_gaps(
+            client=client,
+            baostock_source=source,
+            items=[SimpleNamespace(symbol="000001.SZ", start_date=target_date, end_date=target_date, trade_dates=[target_date])],
+        )
+
+    ingestion_rows = [
+        row
+        for sql, values in client.inserts
+        if "insert into mootdx_ingestion_runs" in sql.lower()
+        for row in values
+    ]
+    assert ingestion_rows[-1][5] == "failed"
+    assert ingestion_rows[-1][4] is not None
+    assert "stock kline write failed" in ingestion_rows[-1][7]
 
 
 def test_ensure_mootdx_tables_creates_only_prefixed_tables() -> None:
@@ -642,7 +834,7 @@ def test_ensure_mootdx_tables_adds_typed_xdxr_audit_column_after_interrupted_mig
     )
 
 
-def test_daily_sync_backfills_mootdx_miss_from_baostock() -> None:
+def test_daily_sync_leaves_mootdx_miss_for_controlled_verification() -> None:
     from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
 
     client = FakeClickHouse()
@@ -659,14 +851,34 @@ def test_daily_sync_backfills_mootdx_miss_from_baostock() -> None:
         ensure_tables=False,
     )
 
-    kline_rows = next(rows for sql, rows in client.inserts if "insert into mootdx_stock_kline" in sql.lower())
-    verification_rows = next(rows for sql, rows in client.inserts if "insert into mootdx_daily_gap_verifications" in sql.lower())
-    assert kline_rows[0][10] == "baostock"
-    assert verification_rows[0][5] == "available"
-    assert result["diagnostics"]["stock_kline_daily"]["baostock"]["available"] == 1
+    assert not any("insert into mootdx_stock_kline" in sql.lower() for sql, _ in client.inserts)
+    assert not any("insert into mootdx_daily_gap_verifications" in sql.lower() for sql, _ in client.inserts)
+    assert result["diagnostics"]["stock_kline_daily"]["empty_symbols_count"] == 1
 
 
-def test_daily_sync_records_baostock_no_data_and_error_separately() -> None:
+def test_daily_sync_does_not_call_baostock_for_empty_mootdx_result() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    class ExplodingBaostock:
+        def fetch_daily_bars(self, *_args, **_kwargs):
+            raise AssertionError("primary daily sync must not invoke Baostock")
+
+    result = sync_mootdx_offline_data(
+        client=FakeClickHouse(),
+        source=EmptyDailySource(),
+        baostock_source=ExplodingBaostock(),
+        symbols=["000001.SZ"],
+        trade_date=date(2026, 6, 24),
+        tasks=["stock_kline_daily"],
+        ensure_tables=False,
+    )
+
+    daily = result["diagnostics"]["stock_kline_daily"]
+    assert daily["empty_symbols_count"] == 1
+    assert daily["baostock"] == {"available": 0, "no_data": 0, "error": 0}
+
+
+def test_daily_sync_does_not_create_baostock_evidence() -> None:
     from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
 
     no_data_client = FakeClickHouse()
@@ -674,21 +886,11 @@ def test_daily_sync_records_baostock_no_data_and_error_separately() -> None:
         client=no_data_client, source=EmptyDailySource(), baostock_source=BaostockBars(), symbols=["000001.SZ"],
         trade_date=date(2026, 6, 24), tasks=["stock_kline_daily"], ensure_tables=False,
     )
-    error_client = FakeClickHouse()
-    sync_mootdx_offline_data(
-        client=error_client, source=EmptyDailySource(), baostock_source=BaostockBars(error=RuntimeError("network")), symbols=["000001.SZ"],
-        trade_date=date(2026, 6, 24), tasks=["stock_kline_daily"], ensure_tables=False,
-    )
-
-    no_data_rows = next(rows for sql, rows in no_data_client.inserts if "insert into mootdx_daily_gap_verifications" in sql.lower())
-    error_rows = next(rows for sql, rows in error_client.inserts if "insert into mootdx_daily_gap_verifications" in sql.lower())
-    assert no_data_rows[0][5] == "no_data"
-    assert error_rows[0][5] == "error"
-    assert no_data_result["diagnostics"]["stock_kline_daily"]["coverage_rate"] == 1.0
-    assert no_data_result["diagnostics"]["stock_kline_daily"]["audit"] == {"status": "healthy", "reasons": []}
+    assert not any("insert into mootdx_daily_gap_verifications" in sql.lower() for sql, _ in no_data_client.inserts)
+    assert no_data_result["diagnostics"]["stock_kline_daily"]["known_no_data_symbols_count"] == 0
 
 
-def test_daily_sync_treats_baostock_suspension_placeholder_as_no_data() -> None:
+def test_daily_sync_does_not_mark_mootdx_miss_as_no_data() -> None:
     from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
 
     client = FakeClickHouse()
@@ -706,8 +908,7 @@ def test_daily_sync_treats_baostock_suspension_placeholder_as_no_data() -> None:
     )
 
     assert not any("insert into mootdx_stock_kline" in sql.lower() for sql, _ in client.inserts)
-    verification_rows = next(rows for sql, rows in client.inserts if "insert into mootdx_daily_gap_verifications" in sql.lower())
-    assert verification_rows[0][5] == "no_data"
+    assert not any("insert into mootdx_daily_gap_verifications" in sql.lower() for sql, _ in client.inserts)
 
 
 def test_sync_default_tasks_writes_only_mootdx_tables() -> None:
@@ -1305,7 +1506,7 @@ def test_daily_no_data_status_only_skips_the_verified_trade_date() -> None:
     assert _should_skip_daily_symbol(record, trade_date=date(2026, 7, 10)) is False
 
 
-def test_stock_kline_daily_records_empty_all_offsets_as_no_data_status() -> None:
+def test_stock_kline_daily_keeps_empty_all_offsets_unresolved() -> None:
     from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
 
     class EmptyDailySource(FakeSource):
@@ -1328,14 +1529,36 @@ def test_stock_kline_daily_records_empty_all_offsets_as_no_data_status() -> None
         if "insert into mootdx_symbol_data_status" in sql.lower()
     ]
     assert result["inserted"].get("mootdx_stock_kline", 0) == 0
-    assert status_inserts
-    row = status_inserts[0][0]
-    assert row[0] == "301583.SZ"
-    assert row[1] == "stock_kline_daily"
-    assert row[2] == "no_data"
-    assert row[3] == "empty_all_offsets"
+    assert not status_inserts
     daily = result["diagnostics"]["stock_kline_daily"]
-    assert daily["new_no_data_symbols_count"] == 1
+    assert daily["new_no_data_symbols_count"] == 0
+    assert daily["known_no_data_symbols_count"] == 0
+    assert daily["empty_symbols_sample"] == ["301583.SZ"]
+
+
+def test_stock_kline_daily_keeps_invalid_mootdx_rows_unresolved() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    class InvalidDailySource(FakeSource):
+        def fetch_bars(self, symbol, start, end, frequency="daily", offset=None):
+            return pd.DataFrame([{
+                "datetime": datetime(2026, 7, 9), "symbol": symbol, "open": 10.0,
+                "high": 9.0, "low": 8.0, "close": 9.5, "volume": 100, "amount": 1000.0,
+            }])
+
+    client = FakeClickHouse()
+    result = sync_mootdx_offline_data(
+        client=client,
+        source=InvalidDailySource(),
+        symbols=["301583.SZ"],
+        trade_date=date(2026, 7, 9),
+        tasks=["stock_kline_daily"],
+        ensure_tables=False,
+    )
+
+    assert not any("insert into mootdx_symbol_data_status" in sql.lower() for sql, _ in client.inserts)
+    daily = result["diagnostics"]["stock_kline_daily"]
+    assert daily["new_no_data_symbols_count"] == 0
     assert daily["empty_symbols_sample"] == ["301583.SZ"]
 
 

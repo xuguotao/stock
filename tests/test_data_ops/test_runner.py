@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 import pytest
@@ -275,7 +275,7 @@ def test_daily_gap_handlers_preserve_targeted_repair_and_explicit_verify_dates()
     verify_calls = []
     review_calls = []
     handlers = build_default_handlers(
-        mootdx_sync_runner=lambda **kwargs: repair_calls.append(kwargs) or {"failed": {}},
+        mootdx_daily_gap_repair_runner=lambda **kwargs: repair_calls.append(kwargs) or {"requested_items": 1},
         mootdx_daily_gap_verify_runner=lambda **kwargs: verify_calls.append(kwargs) or {"available": 2, "no_data": 0, "error": 0},
         mootdx_daily_gap_review_writer=lambda **kwargs: review_calls.append(kwargs) or {"decision": "no_repair"},
     )
@@ -293,8 +293,8 @@ def test_daily_gap_handlers_preserve_targeted_repair_and_explicit_verify_dates()
     })
 
     assert repair["requested_items"] == 1
-    assert repair_calls[0]["daily_mode"] == "backfill"
-    assert repair_calls[0]["recheck_no_data"] is True
+    assert repair_calls[0]["items"][0].symbol == "000504.SZ"
+    assert repair_calls[0]["items"][0].start_date == date(2026, 6, 11)
     assert [value.isoformat() for value in verify_calls[0]["items"][0].trade_dates] == ["2026-07-10", "2026-07-13"]
     assert verify == {"available": 2, "no_data": 0, "error": 0}
     assert review == {"decision": "no_repair"}

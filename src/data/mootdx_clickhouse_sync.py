@@ -59,6 +59,7 @@ from src.data.mootdx_sync.kline import (
     _should_skip_daily_symbol,
     _filter_stock_kline_rows,
     verify_mootdx_daily_gaps,
+    repair_mootdx_daily_gaps,
     _symbol_data_status_row,
     _verify_baostock_daily,
     _intraday_kline_rows,

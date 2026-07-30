@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import date
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import pandas as pd
 
@@ -36,23 +37,36 @@ class BaostockSource:
         self._query_fn = query_fn
 
     def fetch_daily_bars(self, symbol: str, start_date: date, end_date: date) -> pd.DataFrame:
-        if end_date < start_date:
-            raise ValueError("end_date must not be earlier than start_date")
+        with self.daily_session() as session:
+            return session.fetch_daily_bars(symbol, start_date, end_date)
+
+    @contextmanager
+    def daily_session(self) -> Iterator["BaostockDailySession"]:
         login = self._login_fn()
         _raise_for_error(login, "login")
         try:
-            result = self._query_fn(
-                code=_to_baostock_symbol(symbol),
-                fields=DAILY_FIELDS,
-                start_date=start_date.isoformat(),
-                end_date=end_date.isoformat(),
-                frequency="d",
-                adjustflag="3",
-            )
-            _raise_for_error(result, "query_history_k_data_plus")
-            return _normalize_daily_bars(result, symbol)
+            yield BaostockDailySession(query_fn=self._query_fn)
         finally:
             self._logout_fn()
+
+
+class BaostockDailySession:
+    def __init__(self, *, query_fn: Callable[..., Any]) -> None:
+        self._query_fn = query_fn
+
+    def fetch_daily_bars(self, symbol: str, start_date: date, end_date: date) -> pd.DataFrame:
+        if end_date < start_date:
+            raise ValueError("end_date must not be earlier than start_date")
+        result = self._query_fn(
+            code=_to_baostock_symbol(symbol),
+            fields=DAILY_FIELDS,
+            start_date=start_date.isoformat(),
+            end_date=end_date.isoformat(),
+            frequency="d",
+            adjustflag="3",
+        )
+        _raise_for_error(result, "query_history_k_data_plus")
+        return _normalize_daily_bars(result, symbol)
 
 
 def _to_baostock_symbol(symbol: str) -> str:

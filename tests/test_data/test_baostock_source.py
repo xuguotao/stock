@@ -69,3 +69,34 @@ def test_fetch_daily_bars_raises_when_query_fails() -> None:
 
     with pytest.raises(BaostockQueryError, match="network error"):
         source.fetch_daily_bars("000524.SZ", date(2026, 6, 24), date(2026, 6, 24))
+
+
+def test_daily_session_reuses_one_login_for_multiple_queries() -> None:
+    calls: list[str] = []
+
+    source = BaostockSource(
+        login_fn=lambda: calls.append("login") or FakeResult(),
+        logout_fn=lambda: calls.append("logout") or FakeResult(),
+        query_fn=lambda **_kwargs: FakeResult(),
+    )
+
+    with source.daily_session() as session:
+        session.fetch_daily_bars("000001.SZ", date(2026, 7, 20), date(2026, 7, 20))
+        session.fetch_daily_bars("000002.SZ", date(2026, 7, 20), date(2026, 7, 20))
+
+    assert calls == ["login", "logout"]
+
+
+def test_daily_session_logs_out_when_a_query_fails() -> None:
+    calls: list[str] = []
+    source = BaostockSource(
+        login_fn=lambda: calls.append("login") or FakeResult(),
+        logout_fn=lambda: calls.append("logout") or FakeResult(),
+        query_fn=lambda **_kwargs: FakeResult(error_code="10002007", error_msg="network error"),
+    )
+
+    with pytest.raises(BaostockQueryError, match="network error"):
+        with source.daily_session() as session:
+            session.fetch_daily_bars("000001.SZ", date(2026, 7, 20), date(2026, 7, 20))
+
+    assert calls == ["login", "logout"]

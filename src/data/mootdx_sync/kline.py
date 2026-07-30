@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -139,85 +140,8 @@ def _daily_kline_rows(
             continue
         if symbol_dropped:
             empty_symbols.append(symbol)
-            no_data_status_rows.append(_symbol_data_status_row(
-                symbol=symbol,
-                data_kind="stock_kline_daily",
-                status="no_data",
-                reason="invalid_rows",
-                previous=status_by_symbol.get(symbol),
-                details={"trade_date": trade_date.isoformat(), "attempts": attempts},
-            ))
-            continue
-        verification = _verify_baostock_daily(
-            baostock_source,
-            symbol=symbol,
-            start_date=fetch_start,
-            end_date=fetch_end,
-        )
-        verified_rows = _stock_kline_rows_from_frame(
-            _tradable_baostock_daily_frame(verification["frame"]),
-            frequency="daily",
-            source="baostock",
-        )
-        verified_rows, verified_invalid = _filter_stock_kline_rows(
-            verified_rows,
-            trade_date=trade_date if mode == "incremental" else None,
-            start_date=start_date if mode == "backfill" else None,
-            end_date=end_date if mode == "backfill" else None,
-        )
-        verdict_by_date = _baostock_verdicts(
-            symbol=symbol,
-            start_date=fetch_start,
-            end_date=fetch_end,
-            verified_rows=verified_rows,
-            error=verification["error"],
-        )
-        verification_rows.extend(
-            _daily_gap_verification_row(
-                run_id=run_id,
-                symbol=symbol,
-                trade_date=verified_date,
-                verdict=verdict,
-                details={"error": verification["error"], "invalid_rows": verified_invalid},
-            )
-            for verified_date, verdict in verdict_by_date.items()
-        )
-        for verdict in verdict_by_date.values():
-            baostock_counts[verdict] += 1
-        if verified_rows:
-            rows.extend(verified_rows)
-            active_status_rows.append(_symbol_data_status_row(
-                symbol=symbol,
-                data_kind="stock_kline_daily",
-                status="active",
-                reason="baostock_backfill",
-                consecutive_failures=0,
-                last_success_at=_now(),
-                previous=status_by_symbol.get(symbol),
-                details={"trade_date": trade_date.isoformat(), "rows": len(verified_rows)},
-            ))
-            continue
-        if verification["error"]:
-            failed_symbols.append({"symbol": symbol, "attempts": attempts, "final_status": "baostock_verification_error"})
-            temporary_failed_status_rows.append(_symbol_data_status_row(
-                symbol=symbol,
-                data_kind="stock_kline_daily",
-                status="temporary_failed",
-                reason="baostock_verification_error",
-                previous=status_by_symbol.get(symbol),
-                details={"trade_date": trade_date.isoformat(), "attempts": attempts, "error": verification["error"]},
-            ))
             continue
         empty_symbols.append(symbol)
-        confirmed_no_data_symbols.append(symbol)
-        no_data_status_rows.append(_symbol_data_status_row(
-            symbol=symbol,
-            data_kind="stock_kline_daily",
-            status="no_data",
-            reason="empty_all_offsets",
-            previous=status_by_symbol.get(symbol),
-            details={"trade_date": trade_date.isoformat(), "attempts": attempts},
-        ))
     status_rows = [*active_status_rows, *temporary_failed_status_rows, *no_data_status_rows]
     if status_rows and client is not None:
         _insert_symbol_data_status_rows(client, status_rows)
@@ -477,20 +401,111 @@ def verify_mootdx_daily_gaps(
     run_id = uuid4().hex
     counts = {"available": 0, "no_data": 0, "error": 0}
     rows = []
-    for index, item in enumerate(items, start=1):
-        symbol = str(item.symbol)
-        start_date, end_date = item.start_date, item.end_date
-        trade_dates = getattr(item, "trade_dates", None) or _date_range(start_date, end_date)
-        verification = _verify_baostock_daily(baostock_source, symbol=symbol, start_date=start_date, end_date=end_date)
-        bars = _stock_kline_rows_from_frame(_tradable_baostock_daily_frame(verification["frame"]), frequency="daily", source="baostock")
-        verdicts = _baostock_verdicts(symbol=symbol, trade_dates=trade_dates, verified_rows=bars, error=verification["error"])
-        for trade_date, verdict in verdicts.items():
-            counts[verdict] += 1
-            rows.append(_daily_gap_verification_row(run_id=run_id, symbol=symbol, trade_date=trade_date, verdict=verdict, details={"error": verification["error"], "trigger": "manual_quality_verify"}))
-        _progress(progress, int(index / len(items) * 100), "verifying", f"核验 {symbol} {start_date} 至 {end_date}")
+    source = baostock_source
+    if source is None:
+        from src.data.baostock_source import BaostockSource
+
+        source = BaostockSource()
+    session_context = source.daily_session() if callable(getattr(source, "daily_session", None)) else nullcontext(source)
+    with session_context as session:
+        for index, item in enumerate(items, start=1):
+            symbol = str(item.symbol)
+            start_date, end_date = item.start_date, item.end_date
+            trade_dates = getattr(item, "trade_dates", None) or _date_range(start_date, end_date)
+            verification = _verify_baostock_daily(session, symbol=symbol, start_date=start_date, end_date=end_date)
+            bars = _stock_kline_rows_from_frame(_tradable_baostock_daily_frame(verification["frame"]), frequency="daily", source="baostock")
+            verdicts = _baostock_verdicts(symbol=symbol, trade_dates=trade_dates, verified_rows=bars, error=verification["error"])
+            for trade_date, verdict in verdicts.items():
+                counts[verdict] += 1
+                rows.append(_daily_gap_verification_row(run_id=run_id, symbol=symbol, trade_date=trade_date, verdict=verdict, details={"error": verification["error"], "trigger": "manual_quality_verify"}))
+            _progress(progress, int(index / len(items) * 100), "verifying", f"核验 {symbol} {start_date} 至 {end_date}")
     if rows:
         clickhouse.execute("insert into mootdx_daily_gap_verifications values", rows)
     return {"run_id": run_id, "requested_items": len(items), **counts}
+
+
+def repair_mootdx_daily_gaps(
+    *,
+    items: list[Any],
+    client: Any | None = None,
+    baostock_source: Any | None = None,
+    progress: ProgressCallback | None = None,
+) -> dict[str, Any]:
+    """Write only Baostock bars whose requested dates have latest available evidence."""
+    clickhouse = client or ClickHouseStockDataSource()._client_instance()
+    run_id = uuid4().hex
+    started_at = _now()
+    requested_dates = sorted({value for item in items for value in (getattr(item, "trade_dates", None) or _date_range(item.start_date, item.end_date))})
+    requested_symbols = sorted({str(item.symbol) for item in items})
+    evidence_rows = clickhouse.execute(
+        "select symbol, trade_date, argMax(verdict, (verified_at, run_id)) "
+        "from mootdx_daily_gap_verifications where frequency = 'daily' "
+        "and symbol in %(symbols)s and trade_date in %(trade_dates)s group by symbol, trade_date",
+        {"symbols": tuple(requested_symbols), "trade_dates": tuple(requested_dates)},
+    )
+    evidence = {(str(symbol), trade_date): str(verdict) for symbol, trade_date, verdict in evidence_rows}
+    missing = [
+        f"{item.symbol} {trade_date.isoformat()}"
+        for item in items
+        for trade_date in (getattr(item, "trade_dates", None) or _date_range(item.start_date, item.end_date))
+        if evidence.get((str(item.symbol), trade_date)) != "available"
+    ]
+    if missing:
+        raise ValueError("repair requires latest available Baostock evidence for: " + ", ".join(missing[:20]))
+
+    from src.data.baostock_source import BaostockSource
+
+    source = baostock_source or BaostockSource()
+    session_context = source.daily_session() if callable(getattr(source, "daily_session", None)) else nullcontext(source)
+    rows: list[tuple] = []
+    with session_context as session:
+        for index, item in enumerate(items, start=1):
+            symbol = str(item.symbol)
+            dates = set(getattr(item, "trade_dates", None) or _date_range(item.start_date, item.end_date))
+            verification = _verify_baostock_daily(session, symbol=symbol, start_date=item.start_date, end_date=item.end_date)
+            if verification["error"]:
+                raise RuntimeError(f"Baostock repair query failed for {symbol}: {verification['error']}")
+            candidate = _stock_kline_rows_from_frame(
+                _tradable_baostock_daily_frame(verification["frame"]), frequency="daily", source="baostock"
+            )
+            valid, _dropped = _filter_stock_kline_rows(candidate, start_date=item.start_date, end_date=item.end_date)
+            rows.extend(row for row in valid if row[1] in dates)
+            _progress(progress, int(index / len(items) * 90), "backfilling", f"Baostock 回补 {symbol}", processed=index, total=len(items))
+
+    missing_rows = sorted({f"{item.symbol} {trade_date.isoformat()}" for item in items for trade_date in (getattr(item, "trade_dates", None) or _date_range(item.start_date, item.end_date))} - {f'{row[3]} {row[1].isoformat()}' for row in rows})
+    if missing_rows:
+        raise RuntimeError("Baostock repair did not return verified dates: " + ", ".join(missing_rows[:20]))
+
+    ingest_seq = _clickhouse_helpers._allocate_ingest_seq(clickhouse, run_id=run_id, task_key="mootdx_daily_gap_repair", started_at=started_at)
+    result = {"run_id": run_id, "ingest_seq": ingest_seq, "requested_items": len(items), "inserted": {"mootdx_stock_kline": len(rows)}}
+    try:
+        rows_with_sequence = _clickhouse_helpers._with_ingest_seq(rows, ingest_seq)
+        _clickhouse_helpers._insert_rows(clickhouse, "mootdx_stock_kline", rows_with_sequence)
+        _clickhouse_helpers._optimize_stock_kline_partitions(clickhouse, rows)
+    except Exception as exc:
+        _clickhouse_helpers._mark_ingestion_run_failed(
+            clickhouse,
+            ingest_seq=ingest_seq,
+            run_id=run_id,
+            task_key="mootdx_daily_gap_repair",
+            started_at=started_at,
+            exc=exc,
+        )
+        _clickhouse_helpers._write_run_row(
+            clickhouse,
+            run_id=run_id,
+            task_key="stock_kline_daily",
+            started_at=started_at,
+            status="failed",
+            params={"mode": "verified_baostock_repair", "items": len(items)},
+            result=result,
+            error=f"{type(exc).__name__}: {str(exc)[:240]}",
+        )
+        raise
+    _clickhouse_helpers._write_run_row(clickhouse, run_id=run_id, task_key="stock_kline_daily", started_at=started_at, status="success", params={"mode": "verified_baostock_repair", "items": len(items)}, result=result, error="")
+    _clickhouse_helpers._write_ingestion_run_row(clickhouse, ingest_seq=ingest_seq, run_id=run_id, task_key="mootdx_daily_gap_repair", started_at=started_at, finished_at=_now(), status="succeeded", row_count=len(rows), error="", version=2)
+    _progress(progress, 100, "completed", "Baostock 日线定向回补完成", processed=len(items), total=len(items))
+    return result
 
 
 def _tradable_baostock_daily_frame(frame: Any) -> pd.DataFrame:
