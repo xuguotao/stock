@@ -186,3 +186,82 @@ def test_mootdx_source_fetch_affair_files_uses_injected_fetcher() -> None:
     source = MootdxSource(client=object(), affair_files_fetcher=lambda: [{"filename": "gpcw20260331.zip"}])
 
     assert source.fetch_affair_files() == [{"filename": "gpcw20260331.zip"}]
+
+
+class DailyProbeClient:
+    def __init__(self, *, quotes: pd.DataFrame, bars: pd.DataFrame) -> None:
+        self._quotes = quotes
+        self._bars = bars
+        self.calls: list[tuple[str, object]] = []
+
+    def quotes(self, symbol: list[str]) -> pd.DataFrame:
+        self.calls.append(("quotes", symbol))
+        return self._quotes.copy()
+
+    def bars(self, symbol: str, frequency: str, start: int, offset: int) -> pd.DataFrame:
+        self.calls.append(("bars", (symbol, frequency, start, offset)))
+        return self._bars.copy()
+
+
+def _probe_quotes() -> pd.DataFrame:
+    return pd.DataFrame([{"code": "000001", "price": 10.0, "last_close": 9.8}])
+
+
+def _probe_bars() -> pd.DataFrame:
+    return pd.DataFrame([{
+        "datetime": "2026-07-30 15:00", "open": 9.8, "high": 10.2, "low": 9.7,
+        "close": 10.0, "volume": 1000, "amount": 10000.0,
+    }])
+
+
+def test_daily_server_selector_prefers_healthy_requested_server_and_records_probe() -> None:
+    requested = ("117.34.114.27", 7709)
+    created: list[tuple[str, int]] = []
+
+    def factory(**kwargs):
+        created.append(kwargs["server"])
+        return DailyProbeClient(quotes=_probe_quotes(), bars=_probe_bars())
+
+    source = MootdxSource(quotes_factory=factory, server=requested, daily_server_candidates=(("220.178.55.71", 7709),))
+
+    probe = source.select_daily_server()
+
+    assert probe["requested_server"] == "117.34.114.27:7709"
+    assert probe["selected_server"] == "117.34.114.27:7709"
+    assert probe["switched"] is False
+    assert probe["candidates"] == [{"server": "117.34.114.27:7709", "status": "healthy", "failure_class": "", "duration_seconds": pytest.approx(probe["candidates"][0]["duration_seconds"])}]
+    assert created == [requested]
+
+
+def test_daily_server_selector_switches_after_empty_quote_and_daily_response() -> None:
+    requested = ("123.125.108.90", 7709)
+    fallback = ("117.34.114.27", 7709)
+
+    def factory(**kwargs):
+        if kwargs["server"] == requested:
+            return DailyProbeClient(quotes=pd.DataFrame(), bars=pd.DataFrame())
+        return DailyProbeClient(quotes=_probe_quotes(), bars=_probe_bars())
+
+    source = MootdxSource(quotes_factory=factory, server=requested, daily_server_candidates=(fallback,))
+
+    probe = source.select_daily_server()
+
+    assert probe["selected_server"] == "117.34.114.27:7709"
+    assert probe["switched"] is True
+    assert probe["candidates"][0]["failure_class"] == "empty_response"
+    assert probe["candidates"][1]["status"] == "healthy"
+
+
+def test_daily_server_selector_rejects_quote_only_endpoint_as_business_unavailable() -> None:
+    requested = ("123.125.108.90", 7709)
+
+    source = MootdxSource(
+        quotes_factory=lambda **kwargs: DailyProbeClient(quotes=_probe_quotes(), bars=pd.DataFrame()),
+        server=requested,
+        daily_server_candidates=(),
+    )
+
+    with pytest.raises(RuntimeError, match="business_unavailable"):
+        source.select_daily_server()
+
+    assert source.daily_server_diagnostics["candidates"][0]["failure_class"] == "business_unavailable"

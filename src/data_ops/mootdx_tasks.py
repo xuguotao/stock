@@ -11,6 +11,11 @@ MOOTDX_CONNECTION_DEFAULTS = {
     "timeout": 15,
     "bestip": False,
 }
+MOOTDX_DAILY_CONNECTION_DEFAULTS = {
+    **MOOTDX_CONNECTION_DEFAULTS,
+    "server": "117.34.114.27:7709",
+    "daily_server_candidates": ["117.34.114.27:7709", "220.178.55.71:7709"],
+}
 
 
 @dataclass(frozen=True)
@@ -44,7 +49,7 @@ MOOTDX_TASK_DEFINITIONS = (
         description="按最新有效股票池同步收盘日线，并记录单标的降级与质量审计。",
         sync_task="stock_kline_daily",
         schedule_kind="daily_time",
-        schedule_config={"time": "15:35", **MOOTDX_CONNECTION_DEFAULTS},
+        schedule_config={"time": "15:35", **MOOTDX_DAILY_CONNECTION_DEFAULTS},
         max_runtime_seconds=3600,
         stale_after_seconds=600,
     ),
@@ -54,7 +59,7 @@ MOOTDX_TASK_DEFINITIONS = (
         description="仅请求当日缺失的日线标的，避免全量重复同步。",
         sync_task="stock_kline_daily",
         schedule_kind="daily_time",
-        schedule_config={"time": "16:05", **MOOTDX_CONNECTION_DEFAULTS},
+        schedule_config={"time": "16:05", **MOOTDX_DAILY_CONNECTION_DEFAULTS},
         max_runtime_seconds=1800,
         stale_after_seconds=600,
         daily_reconcile=True,

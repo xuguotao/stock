@@ -263,6 +263,7 @@ class FakeSource:
             }
         ])
 
+
     def fetch_xdxr(self, symbol):
         return pd.DataFrame([
             {
@@ -291,6 +292,49 @@ class FakeSource:
                 "meigujingzichan": 7.0,
             }
         ])
+
+
+def test_daily_sync_selects_server_before_catalog_and_audits_selected_endpoint() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    class HealthyDailySource(FakeSource):
+        def __init__(self) -> None:
+            self.selected = False
+
+        def select_daily_server(self):
+            self.selected = True
+            return {"requested_server": "123.125.108.90:7709", "selected_server": "117.34.114.27:7709", "candidates": [], "switched": True, "final_failure_reason": ""}
+
+        def fetch_stock_list(self):
+            assert self.selected
+            return super().fetch_stock_list()
+
+    client = IngestionSequenceClickHouse()
+    result = sync_mootdx_offline_data(client=client, source=HealthyDailySource(), tasks=["stock_kline_daily"], trade_date=date(2026, 7, 9), ensure_tables=False)
+
+    assert result["diagnostics"]["stock_kline_daily"]["server_selection"]["selected_server"] == "117.34.114.27:7709"
+    run_rows = [rows for sql, rows in client.inserts if "insert into mootdx_sync_runs" in sql.lower()]
+    assert "server_selection" in run_rows[-1][0][5]
+
+
+def test_daily_sync_fails_before_symbol_loop_when_all_servers_are_unhealthy() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    class UnhealthyDailySource:
+        daily_server_diagnostics = {"requested_server": "123.125.108.90:7709", "selected_server": "", "candidates": [], "switched": False, "final_failure_reason": "business_unavailable"}
+
+        def select_daily_server(self):
+            raise RuntimeError("mootdx daily server unavailable: business_unavailable")
+
+        def fetch_stock_list(self):
+            raise AssertionError("must not resolve catalog or request symbols")
+
+    client = IngestionSequenceClickHouse()
+    result = sync_mootdx_offline_data(client=client, source=UnhealthyDailySource(), tasks=["stock_kline_daily"], trade_date=date(2026, 7, 9), ensure_tables=False)
+
+    assert result["failed"]["stock_kline_daily"].endswith("business_unavailable")
+    assert result["diagnostics"]["stock_kline_daily"]["server_selection"]["final_failure_reason"] == "business_unavailable"
+    assert not any("mootdx_symbol_data_status" in sql.lower() for sql, _ in client.inserts)
 
 
 class EmptyDailySource(FakeSource):

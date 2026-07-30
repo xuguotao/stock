@@ -76,6 +76,7 @@ def sync_mootdx_offline_data(
     inserted: dict[str, int] = {}
     failed: dict[str, str] = {}
     diagnostics: dict[str, Any] = {}
+    server_selection: dict[str, Any] | None = None
 
     if ensure_tables:
         _common_helpers._progress(progress, 5, "ensure_tables", "准备 mootdx 独立表")
@@ -87,6 +88,31 @@ def sync_mootdx_offline_data(
         task_key=selected_tasks[0] if len(selected_tasks) == 1 else "mootdx_offline_sync",
         started_at=run_started_at,
     )
+
+    if "stock_kline_daily" in selected_tasks and callable(getattr(data_source, "select_daily_server", None)):
+        try:
+            server_selection = data_source.select_daily_server()
+            diagnostics.setdefault("stock_kline_daily", {})["server_selection"] = server_selection
+        except Exception as exc:  # noqa: BLE001 - no catalog or symbol requests may follow a failed endpoint probe.
+            server_selection = getattr(data_source, "daily_server_diagnostics", {})
+            diagnostics.setdefault("stock_kline_daily", {})["server_selection"] = server_selection
+            failed["stock_kline_daily"] = f"{type(exc).__name__}: {str(exc)[:240]}"
+            result = {
+                "run_id": run_id, "ingest_seq": ingest_seq, "trade_date": selected_trade_date.isoformat(),
+                "tasks": selected_tasks, "symbols": [], "inserted": inserted, "failed": failed,
+                "diagnostics": diagnostics, "duration_seconds": round(perf_counter() - started, 3),
+            }
+            _clickhouse_helpers._write_run_row(
+                clickhouse, run_id=run_id, task_key="stock_kline_daily", started_at=run_started_at,
+                status="failed", params={"tasks": selected_tasks, "trade_date": selected_trade_date.isoformat(), "server_selection": server_selection},
+                result=result, error=json.dumps(failed, ensure_ascii=False),
+            )
+            _clickhouse_helpers._write_ingestion_run_row(
+                clickhouse, ingest_seq=ingest_seq, run_id=run_id, task_key="stock_kline_daily", started_at=run_started_at,
+                finished_at=_common_helpers._now(), status="failed", row_count=0,
+                error=json.dumps(failed, ensure_ascii=False), version=2,
+            )
+            return result
 
     try:
         target_symbols = _catalog_helpers._resolve_symbols(data_source, symbols=symbols, limit=limit, client=clickhouse, include_beijing=include_beijing)
@@ -190,6 +216,7 @@ def sync_mootdx_offline_data(
             "start_date": start_date.isoformat() if start_date else None,
             "end_date": end_date.isoformat() if end_date else None,
             "daily_reconcile": daily_reconcile,
+            "server_selection": server_selection,
         },
         result=result,
         error=json.dumps(failed, ensure_ascii=False) if failed else "",

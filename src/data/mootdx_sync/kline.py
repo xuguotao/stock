@@ -179,7 +179,7 @@ def _daily_kline_rows(
             "baostock": baostock_counts,
         }
         daily_diagnostics["audit"] = _daily_kline_audit(daily_diagnostics)
-        diagnostics["stock_kline_daily"] = daily_diagnostics
+        diagnostics.setdefault("stock_kline_daily", {}).update(daily_diagnostics)
     _progress(progress, 90, "stock_kline_daily", "日线同步完成", processed=len(active_symbols), total=len(active_symbols))
     return rows
 

@@ -280,13 +280,17 @@ def run_mootdx_sync(
 def _mootdx_source_from_params(params: dict[str, Any]) -> MootdxSource:
     """Build one reusable source for the full task run from task configuration."""
     server = _mootdx_server(params.get("server"))
-    return MootdxSource(
-        rate_limit=float(params.get("rate_limit") or 0.02),
-        timeout=int(params.get("timeout") or 15),
-        bestip=bool(params.get("bestip") or False),
-        server=server,
-        include_beijing=bool(params.get("include_beijing") or False),
-    )
+    kwargs: dict[str, Any] = {
+        "rate_limit": float(params.get("rate_limit") or 0.02),
+        "timeout": int(params.get("timeout") or 15),
+        "bestip": bool(params.get("bestip") or False),
+        "server": server,
+        "include_beijing": bool(params.get("include_beijing") or False),
+    }
+    candidates = _mootdx_servers(params.get("daily_server_candidates"))
+    if candidates:
+        kwargs["daily_server_candidates"] = candidates
+    return MootdxSource(**kwargs)
 
 
 def _mootdx_server(value: Any) -> tuple[str, int] | None:
@@ -296,6 +300,15 @@ def _mootdx_server(value: Any) -> tuple[str, int] | None:
     if not separator or not host or not port.isdigit():
         raise ValueError("Mootdx 服务器必须为 host:port 格式")
     return host, int(port)
+
+
+def _mootdx_servers(value: Any) -> tuple[tuple[str, int], ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("Mootdx 候选服务器必须为 host:port 列表")
+    servers = tuple(_mootdx_server(item) for item in value)
+    return tuple(server for server in servers if server is not None)
 
 
 def run_stock_universe_profile_refresh(params: dict[str, Any], runner: Callable[..., dict[str, Any]]) -> dict[str, Any]:

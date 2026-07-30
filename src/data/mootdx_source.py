@@ -7,6 +7,9 @@ standard stock market APIs into this project's existing DataSource schemas.
 from __future__ import annotations
 
 from datetime import date
+from queue import Queue
+from threading import Thread
+from time import perf_counter
 from typing import Any, Callable
 
 import pandas as pd
@@ -32,6 +35,11 @@ MOOTDX_FREQUENCIES: dict[str, str | int] = {
 }
 
 _MARKET_SUFFIX = {0: "SZ", 1: "SH", 2: "BJ"}
+DEFAULT_DAILY_SERVER = ("117.34.114.27", 7709)
+DEFAULT_DAILY_SERVER_CANDIDATES = (
+    DEFAULT_DAILY_SERVER,
+    ("220.178.55.71", 7709),
+)
 
 
 class MootdxSource(DataSourceBase):
@@ -50,6 +58,9 @@ class MootdxSource(DataSourceBase):
         timeout: int = 15,
         quiet: bool = True,
         verbose: int = 0,
+        daily_server_candidates: tuple[tuple[str, int], ...] = DEFAULT_DAILY_SERVER_CANDIDATES,
+        daily_probe_timeout_seconds: float = 5.0,
+        daily_probe_total_timeout_seconds: float = 15.0,
         include_beijing: bool = False,
         default_offset: int = 800,
         affair_files_fetcher: Callable[[], list[dict[str, Any]]] | None = None,
@@ -62,6 +73,10 @@ class MootdxSource(DataSourceBase):
         self._timeout = timeout
         self._quiet = quiet
         self._verbose = verbose
+        self._daily_server_candidates = daily_server_candidates
+        self._daily_probe_timeout_seconds = daily_probe_timeout_seconds
+        self._daily_probe_total_timeout_seconds = daily_probe_total_timeout_seconds
+        self._daily_server_diagnostics: dict[str, Any] = {}
         self._include_beijing = include_beijing
         self._default_offset = default_offset
         self._affair_files_fetcher = affair_files_fetcher
@@ -70,25 +85,87 @@ class MootdxSource(DataSourceBase):
         if self._client is not None:
             return self._client
         try:
-            if self._quotes_factory is None:
-                from mootdx.quotes import Quotes
-
-                factory = Quotes.factory
-            else:
-                factory = self._quotes_factory
-            kwargs: dict[str, Any] = {
-                "market": "std",
-                "bestip": self._bestip,
-                "timeout": self._timeout,
-                "quiet": self._quiet,
-                "verbose": self._verbose,
-            }
-            if self._server is not None:
-                kwargs["server"] = self._server
-            self._client = factory(**kwargs)
+            self._client = self._new_client(server=self._server, bestip=self._bestip, timeout=self._timeout)
         except ModuleNotFoundError as exc:
             raise RuntimeError("mootdx is not installed; install the market extra with `uv sync --extra market`.") from exc
         return self._client
+
+    @property
+    def daily_server_diagnostics(self) -> dict[str, Any]:
+        return self._daily_server_diagnostics
+
+    def select_daily_server(self) -> dict[str, Any]:
+        """Select a quote server using bounded quote and daily-bar business probes."""
+        requested = self._server or DEFAULT_DAILY_SERVER
+        candidates = _unique_servers((requested, *self._daily_server_candidates))
+        started = perf_counter()
+        results: list[dict[str, Any]] = []
+        self._daily_server_diagnostics = {
+            "requested_server": _server_text(requested),
+            "selected_server": "",
+            "candidates": results,
+            "switched": False,
+            "final_failure_reason": "",
+        }
+        for server in candidates:
+            elapsed = perf_counter() - started
+            if elapsed >= self._daily_probe_total_timeout_seconds:
+                results.append(_probe_result(server, "failed", "timeout", elapsed))
+                break
+            attempt_started = perf_counter()
+            try:
+                client = self._client if self._client is not None and server == requested else self._new_client(
+                    server=server,
+                    bestip=False,
+                    timeout=min(self._timeout, max(1, int(self._daily_probe_timeout_seconds))),
+                )
+                quotes = _run_bounded(
+                    lambda: _safe_frame(client.quotes(symbol=["000001", "600519"])),
+                    min(self._daily_probe_timeout_seconds, self._daily_probe_total_timeout_seconds - elapsed),
+                )
+                if quotes.empty:
+                    raise _DailyProbeFailure("empty_response")
+                elapsed = perf_counter() - started
+                bars = _run_bounded(
+                    lambda: _safe_frame(client.bars(symbol="000001", frequency="day", start=0, offset=5)),
+                    min(self._daily_probe_timeout_seconds, self._daily_probe_total_timeout_seconds - elapsed),
+                )
+                if bars.empty or not _has_valid_daily_ohlcv(bars):
+                    raise _DailyProbeFailure("business_unavailable")
+            except _DailyProbeFailure as exc:
+                results.append(_probe_result(server, "failed", exc.failure_class, perf_counter() - attempt_started))
+                continue
+            except TimeoutError:
+                results.append(_probe_result(server, "failed", "timeout", perf_counter() - attempt_started))
+                continue
+            except Exception as exc:  # noqa: BLE001 - endpoint-specific failure is recorded and failover continues.
+                results.append(_probe_result(server, "failed", "connection_error", perf_counter() - attempt_started, str(exc)))
+                continue
+            self._client = client
+            self._server = server
+            self._daily_server_diagnostics["selected_server"] = _server_text(server)
+            self._daily_server_diagnostics["switched"] = server != requested
+            results.append(_probe_result(server, "healthy", "", perf_counter() - attempt_started))
+            return self._daily_server_diagnostics
+        failure_classes = [str(item["failure_class"]) for item in results if item["failure_class"]]
+        final_reason = failure_classes[-1] if failure_classes else "business_unavailable"
+        self._daily_server_diagnostics["final_failure_reason"] = final_reason
+        raise RuntimeError(f"mootdx daily server unavailable: {final_reason}")
+
+    def _new_client(self, *, server: tuple[str, int] | None, bestip: bool, timeout: int) -> Any:
+        if self._quotes_factory is None:
+            from mootdx.quotes import Quotes
+
+            factory = Quotes.factory
+        else:
+            factory = self._quotes_factory
+        kwargs: dict[str, Any] = {
+            "market": "std", "bestip": bestip, "timeout": timeout,
+            "quiet": self._quiet, "verbose": self._verbose,
+        }
+        if server is not None:
+            kwargs["server"] = server
+        return factory(**kwargs)
 
     def fetch_stock_list(self) -> list[StockInfo]:
         client = self._client_instance()
@@ -284,6 +361,65 @@ def _safe_frame(value: Any) -> pd.DataFrame:
     if isinstance(value, pd.DataFrame):
         return value
     return pd.DataFrame()
+
+
+class _DailyProbeFailure(RuntimeError):
+    def __init__(self, failure_class: str) -> None:
+        super().__init__(failure_class)
+        self.failure_class = failure_class
+
+
+def _run_bounded(operation: Callable[[], pd.DataFrame], timeout_seconds: float) -> pd.DataFrame:
+    """Return promptly even when a legacy Mootdx call ignores its socket timeout."""
+    result: Queue[tuple[bool, Any]] = Queue(maxsize=1)
+
+    def run() -> None:
+        try:
+            result.put((True, operation()))
+        except Exception as exc:  # noqa: BLE001 - re-raised in caller's thread.
+            result.put((False, exc))
+
+    thread = Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(max(0.01, timeout_seconds))
+    if thread.is_alive():
+        raise TimeoutError("mootdx daily business probe timed out")
+    successful, value = result.get_nowait()
+    if not successful:
+        raise value
+    return value
+
+
+def _has_valid_daily_ohlcv(frame: pd.DataFrame) -> bool:
+    required = ("open", "high", "low", "close")
+    if any(column not in frame.columns for column in required):
+        return False
+    volume_column = "volume" if "volume" in frame.columns else "vol" if "vol" in frame.columns else None
+    if volume_column is None:
+        return False
+    numeric = frame[[*required, volume_column]].apply(pd.to_numeric, errors="coerce")
+    valid = numeric.notna().all(axis=1)
+    valid &= numeric["high"] >= numeric["low"]
+    valid &= numeric[volume_column] >= 0
+    return bool(valid.any())
+
+
+def _unique_servers(servers: tuple[tuple[str, int], ...]) -> tuple[tuple[str, int], ...]:
+    return tuple(dict.fromkeys((str(host), int(port)) for host, port in servers))
+
+
+def _server_text(server: tuple[str, int]) -> str:
+    return f"{server[0]}:{server[1]}"
+
+
+def _probe_result(server: tuple[str, int], status: str, failure_class: str, duration_seconds: float, error: str = "") -> dict[str, Any]:
+    return {
+        "server": _server_text(server),
+        "status": status,
+        "failure_class": failure_class,
+        "duration_seconds": round(duration_seconds, 3),
+        **({"error": error[:240]} if error else {}),
+    }
 
 
 def _code(symbol: str) -> str:

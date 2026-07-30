@@ -13,8 +13,8 @@ def test_mootdx_task_definitions_are_the_single_source_for_schedule_and_labels()
     ]
     assert [definition.schedule_config for definition in MOOTDX_TASK_DEFINITIONS] == [
         {"time": "08:30", "rate_limit": 0.02, "timeout": 15, "bestip": False},
-        {"time": "15:35", "rate_limit": 0.02, "timeout": 15, "bestip": False},
-        {"time": "16:05", "rate_limit": 0.02, "timeout": 15, "bestip": False},
+        {"time": "15:35", "rate_limit": 0.02, "timeout": 15, "bestip": False, "server": "117.34.114.27:7709", "daily_server_candidates": ["117.34.114.27:7709", "220.178.55.71:7709"]},
+        {"time": "16:05", "rate_limit": 0.02, "timeout": 15, "bestip": False, "server": "117.34.114.27:7709", "daily_server_candidates": ["117.34.114.27:7709", "220.178.55.71:7709"]},
         {"time": "17:10", "rate_limit": 0.02, "timeout": 10, "bestip": False},
         {
             "time": "16:15",

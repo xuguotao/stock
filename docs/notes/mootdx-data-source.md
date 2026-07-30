@@ -304,6 +304,26 @@ uv run --no-sync python scripts/sync_mootdx_clickhouse.py \
 
 ### 日线写入契约与失败补偿
 
+### 日线服务器业务健康与切换
+
+`mootdx_daily_kline_sync` 与 `mootdx_daily_kline_reconcile` 固定优先使用
+`117.34.114.27:7709`，候选池依次为 `117.34.114.27:7709`、
+`220.178.55.71:7709`。日线任务不会读取用户目录的 `~/.mootdx/config.json`
+或用 `bestip` 的 TCP 延迟结果决定业务可用性。
+
+在解析股票池之前，任务会对每个候选端点建立独立客户端，请求少量代表股票
+报价，并请求 `000001` 最近 5 根日线。报价必须非空，且日线必须含有至少一行
+有效 OHLCV；报价空记为 `empty_response`，日线空或无有效 OHLCV 记为
+`business_unavailable`，都不是股票的 `no_data`。每个请求与整轮探测都有时限。
+
+运行审计的 `params_json.server_selection` 与
+`result_json.diagnostics.stock_kline_daily.server_selection` 保存
+`requested_server`、`selected_server`、每个候选的分类/耗时、是否切换和最终失败原因。
+所有候选失败时任务在股票池解析前失败，不产生逐证券请求或 `no_data` 状态。
+
+受控重跑应先在运行审计确认已选择健康端点和失败原因，再由授权操作员仅创建指定
+交易日的日线任务或缺口回补请求；不要以失败运行为依据自行发起全量同步或历史回补。
+
 `mootdx_stock_kline` 的写入协议为显式 14 列，最后一列必须是本次 `mootdx_ingestion_runs` 批次的 `ingest_seq`。日线 runner 在消费任务前校验线上表列；写入层也逐行校验列数。因此表已升级、runner 仍持有 13 列旧代码时，会产生明确 failed 审计，而不是部分成功：内层记录在 `mootdx_sync_runs` 与 `mootdx_ingestion_runs`，外层记录在 `data_ops_task_runs` 和心跳。
 
 该保护从部署了此检查并完成重启的 runner 起生效；旧常驻 Python 进程不会自行加载新代码。表或写入协议发布前，必须先停止所有 maintenance runner、等待运行审计排空并冻结新的手工请求，才允许升级表。仅将任务设为 disabled 不足以隔离 `mootdx_daily_gap_repair`，因为已排队的手工请求仍可被旧 runner 消费。具体发布顺序和只读检查见 `docs/data_ops_runner_deployment.md`。
