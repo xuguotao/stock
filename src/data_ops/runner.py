@@ -6,7 +6,7 @@ import argparse
 import logging
 import sys
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from time import perf_counter, sleep
 from typing import Any, Callable
@@ -74,6 +74,7 @@ class DataOpsRunner:
         clock: Callable[[], datetime] | None = None,
         monotonic: Callable[[], float] | None = None,
         is_trading_day: Callable[[Any], bool] | None = None,
+        mootdx_reconcile_follow_up: Callable[[str, date], Any] | None = None,
     ) -> None:
         self.repository = repository
         self.handlers = handlers
@@ -81,6 +82,7 @@ class DataOpsRunner:
         self.clock = clock or datetime.now
         self.monotonic = monotonic or perf_counter
         self.is_trading_day = is_trading_day or TradingScheduler().is_trading_day
+        self.mootdx_reconcile_follow_up = mootdx_reconcile_follow_up
 
     def run_once(self) -> dict[str, int]:
         self.repository.ensure_tables()
@@ -207,6 +209,7 @@ class DataOpsRunner:
                         error="",
                         now=self.clock(),
                     )
+            self._run_mootdx_reconcile_follow_up(manual_request)
             if manual_request is None and task_config.manual_trigger:
                 self.repository.consume_manual_trigger(
                     task_config.task_key,
@@ -214,6 +217,21 @@ class DataOpsRunner:
                     now=self.clock(),
                 )
         return {"executed": executed, "failed": failed, "skipped": skipped}
+
+    def _run_mootdx_reconcile_follow_up(self, manual_request: Any | None) -> None:
+        """Queue a residual-gap verification without changing the reconcile outcome."""
+        if manual_request is None or manual_request.task_key != "mootdx_daily_kline_reconcile":
+            return
+        params = manual_request.params
+        if set(params) != {"trade_date"}:
+            return
+        follow_up = self.mootdx_reconcile_follow_up
+        if not callable(follow_up):
+            return
+        try:
+            follow_up(manual_request.request_id, date.fromisoformat(str(params["trade_date"])))
+        except Exception:  # noqa: BLE001 - a diagnostic follow-up cannot alter the terminal reconcile audit.
+            logging.exception("mootdx reconcile residual-gap verification follow-up failed")
 
     def _assert_task_runtime_compatibility(self, task_key: str) -> None:
         if task_key not in MOOTDX_KLINE_CONTRACT_TASK_KEYS:

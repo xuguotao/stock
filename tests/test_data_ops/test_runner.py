@@ -334,6 +334,39 @@ def test_runner_consumes_manual_trigger_after_execution() -> None:
     assert repo.completed_requests == [("request-quality", "success", "run-1", "")]
 
 
+def test_manual_single_day_mootdx_reconcile_runs_follow_up_after_terminal_success() -> None:
+    repo = FakeRepository(
+        DataOpsTaskConfig(
+            task_key="mootdx_daily_kline_reconcile",
+            enabled=False,
+            schedule_kind="manual",
+            schedule_config={},
+            manual_trigger=True,
+            manual_request_id="request-reconcile",
+        )
+    )
+    repo.pending_requests["mootdx_daily_kline_reconcile"] = DataOpsManualRequest(
+        request_id="request-reconcile",
+        task_key="mootdx_daily_kline_reconcile",
+        params={"trade_date": "2026-07-29"},
+        requested_at=datetime(2026, 7, 30, 9, 0),
+        status="pending",
+    )
+    follow_ups: list[tuple[str, date]] = []
+    runner = DataOpsRunner(
+        repository=repo,
+        handlers={"mootdx_daily_kline_reconcile": lambda _params: {"rows": 1}},
+        config=DataOpsRunnerConfig(runner_id="runner-a", once=True),
+        clock=lambda: datetime(2026, 7, 30, 9, 1),
+        is_trading_day=lambda _value: True,
+        mootdx_reconcile_follow_up=lambda request_id, trade_date: follow_ups.append((request_id, trade_date)),
+    )
+
+    runner.run_once()
+
+    assert follow_ups == [("request-reconcile", date(2026, 7, 29))]
+
+
 def test_runner_merges_manual_override_only_for_triggered_run() -> None:
     received: list[dict] = []
     repo = FakeRepository(
