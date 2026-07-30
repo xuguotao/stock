@@ -28,6 +28,8 @@ class EastmoneyClient:
         self.jitter = jitter
         self._http_get = http_get
         self._session = requests.Session()
+        # Domestic data source: connect directly, do not inherit http_proxy env.
+        self._session.trust_env = False
         self._session.headers.update({"User-Agent": _UA})
         self._monotonic = monotonic or time.monotonic
         self._sleep = sleep or time.sleep

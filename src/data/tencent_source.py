@@ -266,7 +266,11 @@ class TencentQuoteSource(DataSourceBase):
 
 
 def _requests_get_text(url: str, *, headers: dict[str, str], timeout: int) -> str:
-    response = requests.get(url, headers=headers, timeout=timeout)
+    # Direct connection to domestic quote servers; do not inherit http_proxy env
+    # (would otherwise misroute gtimg.cn traffic through the VPN/proxy).
+    session = requests.Session()
+    session.trust_env = False
+    response = session.get(url, headers=headers, timeout=timeout)
     response.raise_for_status()
     encoding = "utf-8" if "sqt.gtimg.cn/utf8" in url or "proxy.finance.qq.com" in url else "gbk"
     return response.content.decode(encoding, errors="ignore")
