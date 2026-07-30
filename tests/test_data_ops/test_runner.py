@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -9,7 +11,7 @@ import pytest
 from src.data_ops.handlers import build_default_handlers
 from src.data_ops.models import DataOpsManualRequest, DataOpsTaskConfig, DataOpsTaskStatus
 from src.data_ops.repository import ClickHouseDataOpsRepository
-from src.data_ops.runner import DataOpsRunner, DataOpsRunnerConfig, default_runner_loop_interval
+from src.data_ops.runner import DataOpsRunner, DataOpsRunnerConfig, _queue_mootdx_residual_gap_verify, default_runner_loop_interval
 
 
 class FakeRepository:
@@ -365,6 +367,32 @@ def test_manual_single_day_mootdx_reconcile_runs_follow_up_after_terminal_succes
     runner.run_once()
 
     assert follow_ups == [("request-reconcile", date(2026, 7, 29))]
+
+
+def test_reconcile_follow_up_queues_same_day_verify_only_for_residual_gaps(monkeypatch) -> None:
+    class Repository:
+        client = object()
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        def request_manual_run(self, task_key, *, manual_override):
+            self.calls.append((task_key, manual_override))
+            return "verify-request"
+
+    class Quality:
+        def __init__(self, *, client):
+            assert client is repo.client
+
+        def daily_quality(self, **kwargs):
+            assert kwargs["start_date"] == kwargs["end_date"] == date(2026, 7, 29)
+            return {"missing_details": [{"symbol": "000001.SZ", "missing_dates": ["2026-07-29"], "evidence": "residual"}]}
+
+    repo = Repository()
+    monkeypatch.setitem(sys.modules, "src.web.backend.mootdx_quality", SimpleNamespace(MootdxQualityService=Quality))
+
+    assert _queue_mootdx_residual_gap_verify(repo, date(2026, 7, 29)) == "verify-request"
+    assert repo.calls == [("mootdx_daily_gap_verify", {"items": [{"symbol": "000001.SZ", "start_date": "2026-07-29", "end_date": "2026-07-29", "trade_dates": ["2026-07-29"], "evidence": "residual"}]})]
 
 
 def test_runner_merges_manual_override_only_for_triggered_run() -> None:
