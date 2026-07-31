@@ -1,0 +1,26 @@
+from datetime import date, datetime
+
+from src.data.daily_bar_baseline import DailyBarEvidence, classify_daily_bar_pair
+
+
+def _evidence(source: str, *, close: float = 10.0, raw_volume: int = 100, normalized_volume_shares: int = 10_000) -> DailyBarEvidence:
+    return DailyBarEvidence(
+        baseline_run_id="run-1", source_request_id=f"{source}-request", source=source,
+        symbol="000001.SZ", trade_date=date(2026, 7, 27), open=9.8, high=10.2,
+        low=9.7, close=close, raw_volume=raw_volume, raw_amount=1_000.0,
+        normalized_volume_shares=normalized_volume_shares, source_status="valid",
+        raw_json="{}", captured_at=datetime(2026, 7, 31, 10),
+    )
+
+
+def test_equal_mootdx_lots_and_baostock_shares_are_both_match() -> None:
+    result = classify_daily_bar_pair(
+        _evidence("mootdx"),
+        _evidence("baostock", raw_volume=10_000, normalized_volume_shares=10_000),
+    )
+    assert result.category == "both_match"
+
+
+def test_single_source_error_is_not_classified_as_missing() -> None:
+    result = classify_daily_bar_pair(_evidence("mootdx"), None, baostock_request_status="error")
+    assert result.category == "source_error"
