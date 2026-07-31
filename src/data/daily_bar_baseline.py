@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Literal
+from time import perf_counter
+from typing import Any, Literal
 
 
 ComparisonCategory = Literal[
@@ -88,3 +89,37 @@ def classify_daily_bar_pair(
     if _relative_difference(mootdx.normalized_volume_shares, baostock.normalized_volume_shares) > tolerance.volume_relative:
         return DailyBarComparison("amount_or_volume_conflict", tolerance.rule_version)
     return DailyBarComparison("both_match", tolerance.rule_version)
+
+
+def probe_daily_bar_sources(
+    *, symbols: list[str], trade_date: date, mootdx_source: Any, baostock_source: Any, store: Any,
+) -> dict[str, Any]:
+    """Check the two source contracts without writing any stage-bar rows."""
+    if not symbols:
+        raise ValueError("probe requires at least one symbol")
+    baseline_run_id = store.start_probe(symbols=symbols, trade_date=trade_date)
+    mootdx_result: dict[str, Any] = {"offsets_tested": [20, 800], "rows": 0}
+    try:
+        server = mootdx_source.select_daily_server()
+        mootdx_result["server"] = str(server.get("selected_server", ""))
+        for symbol in symbols:
+            for offset in (20, 800):
+                started = perf_counter()
+                frame = mootdx_source.fetch_bars(symbol, trade_date, trade_date, offset=offset)
+                rows = len(frame)
+                mootdx_result["rows"] += rows
+                store.write_probe_request(baseline_run_id, "mootdx", symbol, rows, perf_counter() - started)
+        with baostock_source.daily_session() as session:
+            baostock_rows = 0
+            for symbol in symbols:
+                started = perf_counter()
+                frame = session.fetch_daily_bars(symbol, trade_date, trade_date)
+                rows = len(frame)
+                baostock_rows += rows
+                store.write_probe_request(baseline_run_id, "baostock", symbol, rows, perf_counter() - started)
+    except Exception as exc:
+        store.finish_probe(baseline_run_id, "failed", error=f"{type(exc).__name__}: {exc}")
+        return {"baseline_run_id": baseline_run_id, "status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+    result = {"baseline_run_id": baseline_run_id, "status": "succeeded", "mootdx": mootdx_result, "baostock": {"rows": baostock_rows}}
+    store.finish_probe(baseline_run_id, "succeeded", result=result)
+    return result

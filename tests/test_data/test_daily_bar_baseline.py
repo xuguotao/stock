@@ -46,3 +46,28 @@ def test_equal_mootdx_lots_and_baostock_shares_are_both_match() -> None:
 def test_single_source_error_is_not_classified_as_missing() -> None:
     result = classify_daily_bar_pair(_evidence("mootdx"), None, baostock_request_status="error")
     assert result.category == "source_error"
+
+
+def test_probe_records_requests_but_never_writes_stage_rows() -> None:
+    import pandas as pd
+    from contextlib import contextmanager
+    from src.data.daily_bar_baseline import probe_daily_bar_sources
+
+    class Store:
+        request_rows: list[tuple] = []
+        def start_probe(self, **_kwargs): return "probe-1"
+        def write_probe_request(self, *args): self.request_rows.append(args)
+        def finish_probe(self, *_args, **_kwargs): pass
+    class Mootdx:
+        def select_daily_server(self): return {"selected_server": "test:7709"}
+        def fetch_bars(self, *_args, **_kwargs): return pd.DataFrame([{ "date": date(2026, 7, 27) }])
+    class Baostock:
+        @contextmanager
+        def daily_session(self): yield self
+        def fetch_daily_bars(self, *_args): return pd.DataFrame([{ "date": date(2026, 7, 27) }])
+
+    store = Store()
+    result = probe_daily_bar_sources(symbols=["000001.SZ"], trade_date=date(2026, 7, 27), mootdx_source=Mootdx(), baostock_source=Baostock(), store=store)
+    assert result["status"] == "succeeded"
+    assert result["mootdx"]["offsets_tested"] == [20, 800]
+    assert len(store.request_rows) == 3
