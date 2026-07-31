@@ -3,6 +3,28 @@ from datetime import date, datetime
 from src.data.daily_bar_baseline import DailyBarEvidence, classify_daily_bar_pair
 
 
+class _Client:
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+
+    def execute(self, sql: str, params=None):
+        self.sql.append(sql)
+        return []
+
+
+def test_baseline_bootstrap_creates_five_experiment_tables() -> None:
+    from src.data.daily_bar_baseline_store import ensure_daily_bar_baseline_tables
+
+    client = _Client()
+    ensure_daily_bar_baseline_tables(client)
+    ddl = "\n".join(client.sql).lower()
+    assert "create table if not exists daily_bar_baseline_requests" in ddl
+    assert "create table if not exists mootdx_daily_bars_stage" in ddl
+    assert "create table if not exists baostock_daily_bars_stage" in ddl
+    assert "create table if not exists daily_bar_comparison_stage" in ddl
+    assert "alter table mootdx_stock_kline" not in ddl
+
+
 def _evidence(source: str, *, close: float = 10.0, raw_volume: int = 100, normalized_volume_shares: int = 10_000) -> DailyBarEvidence:
     return DailyBarEvidence(
         baseline_run_id="run-1", source_request_id=f"{source}-request", source=source,

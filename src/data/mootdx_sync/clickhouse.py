@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import _now
+from src.data.daily_bar_baseline_store import ensure_daily_bar_baseline_tables
 
 
 _INGESTION_SEQUENCE_LOCK = Path("/tmp/mootdx_ingestion_sequence.lock")
