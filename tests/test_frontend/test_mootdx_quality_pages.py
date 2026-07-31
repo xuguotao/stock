@@ -25,7 +25,7 @@ def test_daily_quality_page_filters_gap_queue_by_selected_trade_date() -> None:
     source = Path("frontend/src/pages/DailyKlineQuality.vue").read_text(encoding="utf-8")
 
     assert "selectedTradeDate" in source
-    assert "missing_dates.includes(selectedTradeDate.value)" in source
+    assert "gapsForDate(selectedTradeDate.value)" in source
     assert "查询交易日" in source
     assert "api.getMootdxDailyQuality(lookbackDays.value, 1000)" in source
     assert "coverage-strip" in source
@@ -51,6 +51,28 @@ def test_daily_quality_page_places_selected_day_metrics_with_the_date_query() ->
     assert 'effectiveCoverageRate' in source
     assert '观察窗口概览' in source
     assert 'selectedCoverage?.actual_symbols' in source
+
+
+def test_daily_quality_page_prioritizes_actionable_gaps_over_physical_gaps() -> None:
+    source = Path("frontend/src/pages/DailyKlineQuality.vue").read_text(encoding="utf-8")
+
+    assert "待处理 {{ formatNumber(actionableGapCountFor(coverage.trade_date)) }}" in source
+    assert "已解释 {{ formatNumber(resolvedNoDataCountFor(coverage.trade_date)) }}" in source
+    assert "业务有效覆盖" in source
+    assert "物理覆盖" in source
+    assert "defaultGapFilter" in source
+
+
+def test_daily_quality_page_explains_history_progress_and_disabled_actions() -> None:
+    source = Path("frontend/src/pages/DailyKlineQuality.vue").read_text(encoding="utf-8")
+
+    assert "historyProgress" in source
+    assert "已完成 {{ historyProgress.completedChunks }} / {{ historyProgress.totalChunks }} 段" in source
+    assert "中止盘点" in source
+    assert '<el-table :data="historyCoverage"' in source
+    assert "本日没有待处理缺口" in source
+    assert "请先勾选建议回补项" in source
+    assert 'value="repair_candidate"' in source
 
 
 def test_daily_gap_payloads_verify_the_full_gap_block_but_repair_selected_day_only() -> None:
