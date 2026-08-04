@@ -93,6 +93,18 @@ def test_history_backfill_tables_are_isolated_and_keep_daily_history_without_ttl
     assert " ttl " not in history_ddl
 
 
+def test_benchmark_history_tables_use_only_the_explicit_disposable_namespace() -> None:
+    from src.data.mootdx_sync.clickhouse import recreate_mootdx_history_benchmark_tables
+
+    client = FakeClickHouse()
+    recreate_mootdx_history_benchmark_tables(client)
+
+    ddl = "\n".join(client.sql).lower()
+    assert "drop table if exists mootdx_history_benchmark_runs" in ddl
+    assert "create table if not exists mootdx_history_benchmark_daily_history" in ddl
+    assert "drop table if exists mootdx_history_backfill_runs" not in ddl
+
+
 class IngestionSequenceClickHouse(FakeClickHouse):
     """In-memory sequence responses for the append-only ingestion run audit."""
 

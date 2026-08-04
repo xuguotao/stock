@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
-from threading import Lock
+from threading import Barrier, Lock
 from time import sleep
 
 import pandas as pd
@@ -106,6 +106,58 @@ def test_backfill_retries_a_page_with_a_fresh_worker_source() -> None:
     assert result["no_data_symbols"] == 1
 
 
+def test_backfill_reuses_one_worker_source_across_successful_pages() -> None:
+    from src.data.mootdx_history_backfill import run_mootdx_daily_history_backfill
+
+    calls: list[int] = []
+
+    class ThreePageSource(PageSource):
+        def fetch_daily_history_page(self, symbol, *, start, offset):
+            pages = {
+                0: [{"date": date(2026, 8, 4), "open": 10, "high": 11, "low": 9, "close": 10, "volume": 1, "amount": 10, "symbol": symbol}],
+                1: [{"date": date(2026, 8, 1), "open": 10, "high": 11, "low": 9, "close": 10, "volume": 1, "amount": 10, "symbol": symbol}],
+            }
+            return pd.DataFrame(pages.get(start, []))
+
+    result = run_mootdx_daily_history_backfill(
+        client=FakeClient(), source=ThreePageSource(), run_id="reuse", page_size=1,
+        workers=1, source_factory=lambda index: calls.append(index) or ThreePageSource(),
+    )
+
+    assert result["status"] == "succeeded"
+    assert calls == [0]
+
+
+def test_backfill_rotates_worker_source_only_after_a_failed_page() -> None:
+    from src.data.mootdx_history_backfill import run_mootdx_daily_history_backfill
+
+    calls: list[int] = []
+
+    class FailingSource:
+        def fetch_daily_history_page(self, symbol, *, start, offset):
+            raise TimeoutError("temporary")
+
+    class EmptySource:
+        def fetch_daily_history_page(self, symbol, *, start, offset):
+            return pd.DataFrame()
+
+    def build(index):
+        calls.append(index)
+        return FailingSource() if index == 0 else EmptySource()
+
+    client = FakeClient()
+    result = run_mootdx_daily_history_backfill(
+        client=client, source=PageSource(), run_id="rotate", page_size=800,
+        workers=1, max_attempts=2, source_factory=build, server_pool=["one", "two"],
+    )
+
+    assert result["status"] == "succeeded"
+    assert result["no_data_symbols"] == 1
+    assert calls == [0, 1]
+    progress_rows = [row for sql, rows in client.inserts if "insert into mootdx_history_backfill_progress" in sql.lower() for row in rows]
+    assert progress_rows[-1][9] == "two"
+
+
 def test_backfill_fetches_different_symbols_concurrently_with_worker_cap() -> None:
     from src.data.mootdx_history_backfill import run_mootdx_daily_history_backfill
 
@@ -131,3 +183,49 @@ def test_backfill_fetches_different_symbols_concurrently_with_worker_cap() -> No
 
     assert result["status"] == "succeeded"
     assert maximum == 2
+
+
+def test_backfill_batches_concurrent_page_rows_before_checkpoints() -> None:
+    from src.data.mootdx_history_backfill import run_mootdx_daily_history_backfill
+
+    class TwoStockSource(PageSource):
+        def fetch_stock_list(self):
+            return [StockInfo(symbol="000001.SZ", code="000001", name="甲"), StockInfo(symbol="600519.SH", code="600519", name="乙")]
+
+    barrier = Barrier(2)
+
+    class SynchronizedSource:
+        def fetch_daily_history_page(self, symbol, *, start, offset):
+            barrier.wait(timeout=1)
+            return pd.DataFrame([{"date": date(2026, 8, 4), "open": 10, "high": 11, "low": 9, "close": 10, "volume": 1, "amount": 10, "symbol": symbol}])
+
+    client = FakeClient()
+    result = run_mootdx_daily_history_backfill(
+        client=client, source=TwoStockSource(), run_id="batched", page_size=800,
+        workers=2, source_factory=lambda _: SynchronizedSource(),
+    )
+
+    assert result["status"] == "succeeded"
+    daily_inserts = [rows for sql, rows in client.inserts if "insert into mootdx_stock_daily_history" in sql.lower()]
+    progress_inserts = [rows for sql, rows in client.inserts if "insert into mootdx_history_backfill_progress" in sql.lower()]
+    assert len(daily_inserts) == 1
+    assert len(daily_inserts[0]) == 2
+    assert len(progress_inserts) == 1
+    assert len(progress_inserts[0]) == 2
+
+
+def test_history_writer_splits_a_batch_before_the_clickhouse_partition_limit() -> None:
+    from src.data.mootdx_history_backfill import partitioned_history_row_batches
+
+    rows = [
+        ("000001.SZ", date(2024, 1, 1)),
+        ("000001.SZ", date(2024, 2, 1)),
+        ("000001.SZ", date(2024, 3, 1)),
+    ]
+
+    batches = partitioned_history_row_batches(rows, max_partitions=2)
+
+    assert [[row[1] for row in batch] for batch in batches] == [
+        [date(2024, 1, 1), date(2024, 2, 1)],
+        [date(2024, 3, 1)],
+    ]

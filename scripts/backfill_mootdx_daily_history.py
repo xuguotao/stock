@@ -14,7 +14,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Backfill maximum Mootdx daily history for the current full A-share universe.")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--page-size", type=int, default=800, choices=range(1, 801), metavar="1..800")
-    parser.add_argument("--workers", type=int, default=4, choices=range(1, 9), help="Maximum concurrent source workers.")
+    parser.add_argument("--workers", type=int, default=12, choices=range(1, 22), help="Maximum concurrent source workers.")
     parser.add_argument("--max-attempts", type=int, default=3, choices=range(1, 6), help="Attempts per page before recording failure.")
     parser.add_argument("--resume", metavar="RUN_ID", help="Resume a previously created backfill run.")
     parser.add_argument("--dry-run", action="store_true")

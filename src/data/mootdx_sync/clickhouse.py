@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -44,10 +45,37 @@ def ensure_mootdx_tables(client: Any) -> None:
     client.execute(MOOTDX_DAILY_XDXR_EVENTS_VIEW_SQL)
 
 
-def ensure_mootdx_history_tables(client: Any) -> None:
+@dataclass(frozen=True)
+class HistoryBackfillTables:
+    runs: str = "mootdx_history_backfill_runs"
+    members: str = "mootdx_history_backfill_members"
+    progress: str = "mootdx_history_backfill_progress"
+    daily_history: str = "mootdx_stock_daily_history"
+
+    def names(self) -> tuple[str, str, str, str]:
+        return self.runs, self.members, self.progress, self.daily_history
+
+
+DEFAULT_HISTORY_BACKFILL_TABLES = HistoryBackfillTables()
+BENCHMARK_HISTORY_BACKFILL_TABLES = HistoryBackfillTables(
+    runs="mootdx_history_benchmark_runs",
+    members="mootdx_history_benchmark_members",
+    progress="mootdx_history_benchmark_progress",
+    daily_history="mootdx_history_benchmark_daily_history",
+)
+
+
+def ensure_mootdx_history_tables(client: Any, tables: HistoryBackfillTables = DEFAULT_HISTORY_BACKFILL_TABLES) -> None:
     """Create storage used only by the manually-run maximum-history backfill."""
-    for sql in MOOTDX_HISTORY_TABLE_SQL:
+    for sql in history_backfill_table_sql(tables):
         client.execute(sql)
+
+
+def recreate_mootdx_history_benchmark_tables(client: Any) -> None:
+    """Recreate only the fixed disposable benchmark namespace."""
+    for table in BENCHMARK_HISTORY_BACKFILL_TABLES.names():
+        client.execute(f"drop table if exists {table}")
+    ensure_mootdx_history_tables(client, BENCHMARK_HISTORY_BACKFILL_TABLES)
 
 
 def _insert_rows(client: Any, table: str, rows: list[tuple]) -> None:
@@ -373,6 +401,21 @@ MOOTDX_HISTORY_TABLE_SQL = [
     order by (symbol, trade_date)
     """,
 ]
+
+
+def history_backfill_table_sql(tables: HistoryBackfillTables = DEFAULT_HISTORY_BACKFILL_TABLES) -> list[str]:
+    """Render the four isolated history DDL objects for an explicit namespace."""
+    replacements = dict(zip(DEFAULT_HISTORY_BACKFILL_TABLES.names(), tables.names(), strict=True))
+    return [
+        _replace_history_table_names(sql, replacements)
+        for sql in MOOTDX_HISTORY_TABLE_SQL
+    ]
+
+
+def _replace_history_table_names(sql: str, replacements: dict[str, str]) -> str:
+    for source, target in replacements.items():
+        sql = sql.replace(source, target)
+    return sql
 
 
 MOOTDX_TABLE_SQL = [
