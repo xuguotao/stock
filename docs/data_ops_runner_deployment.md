@@ -33,6 +33,7 @@ STOCK_CLICKHOUSE_DATABASE=stock
 
 DATA_OPS_LOG_DIR=/var/log/stock-data-ops
 DATA_OPS_RUNNER_ID=server-a
+DATA_OPS_RUNTIME_DIR=/var/lib/stock-data-ops/runtime
 ```
 
 如果不设置 `DATA_OPS_CLICKHOUSE_*`，runner 默认复用 `STOCK_CLICKHOUSE_*`。只有当 runner 需要连接不同地址时，才单独设置 `DATA_OPS_CLICKHOUSE_HOST`、`DATA_OPS_CLICKHOUSE_USER`、`DATA_OPS_CLICKHOUSE_PASSWORD`、`DATA_OPS_CLICKHOUSE_DATABASE`。
@@ -132,6 +133,7 @@ TASK_GROUP=maintenance DATA_OPS_RUNNER_ID=server-a-maintenance scripts/install_d
 - `realtime`：`quote_snapshot_capture`、`quote_rollup_refresh`，用于高频快照和聚合刷新。
 - `intraday`：`minute5_intraday_sync`，用于全市场 5m 分钟线同步。
 - `maintenance`：`stock_master_sync`、`quality_snapshot`、`post_close_maintenance`、`minute5_quality_repair`、`data_health_repair`、`mootdx_daily_gap_repair`、`mootdx_daily_gap_verify`、`mootdx_daily_gap_review`，用于股票主数据、质量快照、日终维护和受限手工修复。
+- `mootdx_daily_server_health` 同属 `maintenance`：每 15 分钟从 mootdx 内置 HQ 列表刷新日线服务器健康池。它只把 `output_path`、可用状态和计数写入既有 data_ops 审计；完整服务器池与逐端点诊断写入 `${DATA_OPS_RUNTIME_DIR}/mootdx_daily_servers.json`，不写行情表或服务器池数据库表。
 
 拆分后，5m 分钟线同步耗时较长时不会阻塞快照采集和聚合刷新。
 

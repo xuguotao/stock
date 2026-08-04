@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from src.data_ops.handlers import build_default_handlers
+from src.data_ops.handlers import build_default_handlers, run_mootdx_daily_server_health
 from src.data_ops.models import default_task_configs
 from src.data_ops.runner import TASK_GROUPS
 
@@ -95,6 +95,54 @@ def test_manual_repair_tasks_are_disabled_runner_only_defaults() -> None:
     assert configs["data_health_repair"].enabled is False
     assert configs["data_health_repair"].schedule_kind == "manual"
     assert {"minute5_quality_repair", "data_health_repair"} <= TASK_GROUPS["maintenance"]
+
+
+def test_mootdx_daily_server_health_handler_returns_compact_audit_summary() -> None:
+    payload = {
+        "checked_at": "2026-08-04T08:10:00Z",
+        "expires_at": "2026-08-04T08:30:00Z",
+        "summary": {"available": True, "healthy_count": 3, "candidate_count": 141},
+        "all_results": [{"server": "1.1.1.1:7709"}],
+    }
+
+    result = run_mootdx_daily_server_health(
+        {},
+        runner=lambda: (0, payload),
+        output_path=lambda: "/srv/data-ops/runtime/mootdx_daily_servers.json",
+    )
+
+    assert result == {
+        "output_path": "/srv/data-ops/runtime/mootdx_daily_servers.json",
+        "checked_at": "2026-08-04T08:10:00Z",
+        "expires_at": "2026-08-04T08:30:00Z",
+        "available": True,
+        "healthy_count": 3,
+        "candidate_count": 141,
+    }
+
+
+def test_mootdx_daily_server_health_handler_raises_when_round_is_unavailable() -> None:
+    payload = {
+        "checked_at": "2026-08-04T08:10:00Z",
+        "expires_at": "2026-08-04T08:30:00Z",
+        "summary": {"available": False, "unavailable_reason": "no_healthy_servers", "healthy_count": 0, "candidate_count": 141},
+    }
+
+    with pytest.raises(RuntimeError, match="no_healthy_servers.*candidate_count=141"):
+        run_mootdx_daily_server_health({}, runner=lambda: (1, payload), output_path=lambda: "/runtime/mootdx_daily_servers.json")
+
+
+def test_default_handlers_register_mootdx_daily_server_health_in_maintenance_group() -> None:
+    payload = {
+        "checked_at": "2026-08-04T08:10:00Z",
+        "expires_at": "2026-08-04T08:30:00Z",
+        "summary": {"available": True, "healthy_count": 3, "candidate_count": 141},
+    }
+
+    handler = build_default_handlers(mootdx_daily_server_health_runner=lambda: (0, payload))["mootdx_daily_server_health"]
+
+    assert "mootdx_daily_server_health" in TASK_GROUPS["maintenance"]
+    assert handler({})["healthy_count"] == 3
 
 
 def test_handler_exceptions_are_not_swallowed() -> None:

@@ -14,6 +14,31 @@ uv sync --extra market
 
 当前固定版本为 `mootdx==0.11.7`。该包声明支持 Python `>=3.8,<4.0`；本项目已在 Python 3.13.5 环境中安装并验证。
 
+## 日线服务器健康池（data_ops）
+
+日线请求前可单独运行以下健康检查；它只探测网络与行情服务，不写行情、数据库、`~/.mootdx/config.json`，也不会触发现有日线同步或核对任务：
+
+```bash
+DATA_OPS_RUNTIME_DIR=/srv/data-ops/runtime \
+  uv run python scripts/refresh_mootdx_daily_servers.py
+```
+
+脚本的代码位于 `src/data_ops/mootdx_daily_server_health.py`。候选直接读取 mootdx 内置的 `mootdx.server.hosts["HQ"]` 全量 HQ 列表，并按 `host:port` 去重；不会使用项目固定静态候选池或调用 mootdx 的 `bestip`。未设置 `DATA_OPS_RUNTIME_DIR` 时，本仓库开发环境默认输出到 `<项目根>/runtime/mootdx_daily_servers.json`；独立 data_ops 部署必须将该变量指向部署单元内的可写 `runtime/` 目录。读取方应使用同模块的 `runtime_config_path()` 和 `read_runtime_config()`，而不是自行硬编码路径。
+
+输出文件名固定为 `mootdx_daily_servers.json`，并以同目录临时文件、`fsync`、`os.replace()` 写入，读取方不会看到半截 JSON。顶层字段包括：
+
+- `schema_version`、`checked_at`、`expires_at`；
+- `healthy_servers`：本轮可用池，最多五台，每项有 `host`、`port`、`server`、`score`、`latency_ms`、`checked_at`；
+- `previous_healthy_servers`：本轮开始前仍有效的池；
+- `all_results`：所有候选的 TCP、报价、每只哨兵日线、失败类别及耗时；
+- `summary`：统计、`available`、`unavailable_reason` 和是否保留旧池。
+
+健康检查先做 TCP；通过后批量验证 `000001.SZ`、`600519.SH`、`300750.SZ`、`688277.SH` 的报价，再按股票串行读取最近五根日线。单请求最多 3 秒、单服务器最多 12 秒、最多并发检查 3 台；任一请求超时或异常即停止该服务器的后续请求。报价至少覆盖 3/4，日线至少三只各返回五根完整、合法的 OHLCV（价格为有限正数且满足 `low ≤ open/close ≤ high`），并覆盖沪深市场才会进入健康池。健康服务器按日线通过样本数降序、延迟升序排序，保留前五。
+
+健康池有效期为 20 分钟。空文件、损坏文件或过期文件由 `read_runtime_config()` 显式标为不可用（例如 `config_missing`、`config_invalid`、`config_expired`）。本轮没有健康服务器时，脚本仍写完整诊断且返回非零；若上次池尚未过期，会保留在 `healthy_servers`，但本轮的 `summary.available` 为 `false`、`unavailable_reason` 为 `no_healthy_servers`，避免把旧池误报为本轮检查成功。连续失败不会覆盖仍未过期的旧池，也不会延长它原有的有效期。
+
+健康检查已注册为 maintenance runner 的独立 data_ops 任务 `mootdx_daily_server_health`：默认每 900 秒运行一次，最大运行时 720 秒，陈旧阈值 780 秒。它与日线同步和核对任务独立，不作为它们的隐式前置步骤。data_ops 审计表只保存输出路径、检查/过期时间、可用状态、健康数和候选数；完整 `all_results` 与健康池仍只保存于本地 JSON。本轮无健康服务器时，handler 在写完 JSON 后使 data_ops 运行审计标记为失败。此变更不安装、启动或重启 runner；部署后由既有 maintenance runner 自动消费该默认任务配置。
+
 ## 可获取的数据类型
 
 根据官方文档和当前小样本实测，`mootdx` 可获取的数据分为线上行情、线上扩展信息、财务数据和本地通达信文件读取四类。

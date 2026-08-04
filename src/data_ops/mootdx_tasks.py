@@ -34,6 +34,16 @@ class MootdxTaskDefinition:
 
 MOOTDX_TASK_DEFINITIONS = (
     MootdxTaskDefinition(
+        task_key="mootdx_daily_server_health",
+        label="日线服务器健康检查",
+        description="探测 Mootdx 内置 HQ 全量服务器，生成本地日线健康池并保留运行审计。",
+        sync_task="",
+        schedule_kind="interval",
+        schedule_config={"interval_seconds": 900},
+        max_runtime_seconds=720,
+        stale_after_seconds=780,
+    ),
+    MootdxTaskDefinition(
         task_key="mootdx_stock_catalog_sync",
         label="股票目录同步",
         description="从 mootdx 全量股票目录建立权威快照，并审计新增、移除和 ST 变化。",

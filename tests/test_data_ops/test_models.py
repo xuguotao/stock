@@ -29,7 +29,11 @@ def test_default_task_configs_cover_first_runner_tasks() -> None:
         "stock_readiness_repair",
         "minute5_quality_repair",
         "data_health_repair",
+        "mootdx_daily_gap_repair",
+        "mootdx_daily_gap_verify",
+        "mootdx_daily_gap_review",
         "research_adjustment_refresh",
+        "mootdx_daily_server_health",
         "mootdx_stock_catalog_sync",
         "mootdx_daily_kline_sync",
         "mootdx_daily_kline_reconcile",
@@ -39,19 +43,33 @@ def test_default_task_configs_cover_first_runner_tasks() -> None:
     assert all(
         config.enabled
         for config in configs
-        if config.task_key not in {"stock_readiness_repair", "minute5_quality_repair", "data_health_repair"}
+        if config.task_key not in {
+            "stock_readiness_repair", "minute5_quality_repair", "data_health_repair",
+            "mootdx_daily_gap_repair", "mootdx_daily_gap_verify", "mootdx_daily_gap_review",
+        }
     )
     assert next(config for config in configs if config.task_key == "stock_readiness_repair").enabled is False
     quote_snapshot = next(config for config in configs if config.task_key == "quote_snapshot_capture")
     assert quote_snapshot.schedule_config["chunk_size"] == 500
     assert quote_snapshot.schedule_config["quote_endpoint"] == "sqt_utf8"
     mootdx_catalog = next(config for config in configs if config.task_key == "mootdx_stock_catalog_sync")
+    mootdx_health = next(config for config in configs if config.task_key == "mootdx_daily_server_health")
     mootdx_daily = next(config for config in configs if config.task_key == "mootdx_daily_kline_sync")
     mootdx_reconcile = next(config for config in configs if config.task_key == "mootdx_daily_kline_reconcile")
     mootdx_xdxr = next(config for config in configs if config.task_key == "mootdx_xdxr_sync")
     assert mootdx_catalog.schedule_config == {"time": "08:30", "rate_limit": 0.02, "timeout": 15, "bestip": False}
-    assert mootdx_daily.schedule_config == {"time": "15:35", "rate_limit": 0.02, "timeout": 15, "bestip": False}
-    assert mootdx_reconcile.schedule_config == {"time": "16:05", "rate_limit": 0.02, "timeout": 15, "bestip": False}
+    assert mootdx_health.schedule_kind == "interval"
+    assert mootdx_health.schedule_config == {"interval_seconds": 900}
+    assert mootdx_health.max_runtime_seconds == 720
+    assert mootdx_health.stale_after_seconds == 780
+    assert mootdx_daily.schedule_config == {
+        "time": "15:35", "rate_limit": 0.02, "timeout": 15, "bestip": False,
+        "server": "117.34.114.27:7709", "daily_server_candidates": ["117.34.114.27:7709", "220.178.55.71:7709"],
+    }
+    assert mootdx_reconcile.schedule_config == {
+        "time": "16:05", "rate_limit": 0.02, "timeout": 15, "bestip": False,
+        "server": "117.34.114.27:7709", "daily_server_candidates": ["117.34.114.27:7709", "220.178.55.71:7709"],
+    }
     assert mootdx_xdxr.schedule_config == {"time": "17:10", "rate_limit": 0.02, "timeout": 10, "bestip": False}
     assert mootdx_xdxr.max_runtime_seconds == 900
     assert mootdx_xdxr.stale_after_seconds == 300
