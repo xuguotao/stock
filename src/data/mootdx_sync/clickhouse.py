@@ -63,6 +63,12 @@ BENCHMARK_HISTORY_BACKFILL_TABLES = HistoryBackfillTables(
     progress="mootdx_history_benchmark_progress",
     daily_history="mootdx_history_benchmark_daily_history",
 )
+BENCHMARK_V2_HISTORY_BACKFILL_TABLES = HistoryBackfillTables(
+    runs="mootdx_history_benchmark_v2_runs",
+    members="mootdx_history_benchmark_v2_members",
+    progress="mootdx_history_benchmark_v2_progress",
+    daily_history="mootdx_history_benchmark_v2_daily_history",
+)
 
 
 def ensure_mootdx_history_tables(client: Any, tables: HistoryBackfillTables = DEFAULT_HISTORY_BACKFILL_TABLES) -> None:
@@ -76,6 +82,14 @@ def recreate_mootdx_history_benchmark_tables(client: Any) -> None:
     for table in BENCHMARK_HISTORY_BACKFILL_TABLES.names():
         client.execute(f"drop table if exists {table}")
     ensure_mootdx_history_tables(client, BENCHMARK_HISTORY_BACKFILL_TABLES)
+
+
+def recreate_mootdx_history_benchmark_v2_tables(client: Any) -> None:
+    """Recreate the fixed yearly-partitioned benchmark-v2 namespace only."""
+    for table in BENCHMARK_V2_HISTORY_BACKFILL_TABLES.names():
+        client.execute(f"drop table if exists {table}")
+    for sql in history_backfill_table_sql(BENCHMARK_V2_HISTORY_BACKFILL_TABLES, daily_partition="toYear"):
+        client.execute(sql)
 
 
 def _insert_rows(client: Any, table: str, rows: list[tuple]) -> None:
@@ -403,13 +417,15 @@ MOOTDX_HISTORY_TABLE_SQL = [
 ]
 
 
-def history_backfill_table_sql(tables: HistoryBackfillTables = DEFAULT_HISTORY_BACKFILL_TABLES) -> list[str]:
+def history_backfill_table_sql(
+    tables: HistoryBackfillTables = DEFAULT_HISTORY_BACKFILL_TABLES,
+    *,
+    daily_partition: str = "toYYYYMM",
+) -> list[str]:
     """Render the four isolated history DDL objects for an explicit namespace."""
     replacements = dict(zip(DEFAULT_HISTORY_BACKFILL_TABLES.names(), tables.names(), strict=True))
-    return [
-        _replace_history_table_names(sql, replacements)
-        for sql in MOOTDX_HISTORY_TABLE_SQL
-    ]
+    rendered = [_replace_history_table_names(sql, replacements) for sql in MOOTDX_HISTORY_TABLE_SQL]
+    return [sql.replace("toYYYYMM(trade_date)", f"{daily_partition}(trade_date)") for sql in rendered]
 
 
 def _replace_history_table_names(sql: str, replacements: dict[str, str]) -> str:

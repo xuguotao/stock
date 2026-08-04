@@ -18,7 +18,9 @@ from src.data.mootdx_history_backfill import run_mootdx_daily_history_backfill
 from src.data.mootdx_source import MootdxSource
 from src.data.mootdx_sync.clickhouse import (
     BENCHMARK_HISTORY_BACKFILL_TABLES,
+    BENCHMARK_V2_HISTORY_BACKFILL_TABLES,
     recreate_mootdx_history_benchmark_tables,
+    recreate_mootdx_history_benchmark_v2_tables,
 )
 from src.data_ops.mootdx_daily_server_health import read_runtime_config
 
@@ -28,6 +30,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--limit", type=int, default=1000, choices=range(1, 10001), metavar="1..10000")
     parser.add_argument("--workers", type=int, default=12, choices=range(1, 22), metavar="1..21")
     parser.add_argument("--max-attempts", type=int, default=3, choices=range(1, 6))
+    parser.add_argument("--variant", choices=("v1", "v2"), default="v1")
     parser.add_argument("--recreate-tables", action="store_true", default=True)
     parser.add_argument("--keep-tables", action="store_false", dest="recreate_tables")
     return parser.parse_args(argv)
@@ -58,8 +61,12 @@ def main(argv: list[str] | None = None) -> int:
     if len(servers) < args.workers:
         raise RuntimeError(f"benchmark needs {args.workers} healthy servers; only {len(servers)} available")
     client = ClickHouseStockDataSource()._client_instance()
+    tables = BENCHMARK_V2_HISTORY_BACKFILL_TABLES if args.variant == "v2" else BENCHMARK_HISTORY_BACKFILL_TABLES
     if args.recreate_tables:
-        recreate_mootdx_history_benchmark_tables(client)
+        if args.variant == "v2":
+            recreate_mootdx_history_benchmark_v2_tables(client)
+        else:
+            recreate_mootdx_history_benchmark_tables(client)
     source = _source_factory(servers)(0)
     server_text = [f"{host}:{port}" for host, port in servers]
     started = perf_counter()
@@ -71,15 +78,21 @@ def main(argv: list[str] | None = None) -> int:
         workers=args.workers,
         max_attempts=args.max_attempts,
         source_factory=_source_factory(servers),
-        tables=BENCHMARK_HISTORY_BACKFILL_TABLES,
+        tables=tables,
     )
     elapsed = perf_counter() - started
     page_count, attempt_count = client.execute(
-        f"select sum(page_count), sum(attempt_count) from {BENCHMARK_HISTORY_BACKFILL_TABLES.progress} final where run_id = %(run_id)s",
+        f"select sum(page_count), sum(attempt_count) from {tables.progress} final where run_id = %(run_id)s",
         {"run_id": result["run_id"]},
+    )[0]
+    part_count, partition_count = client.execute(
+        "select count(), countDistinct(partition) from system.parts "
+        "where active and database=currentDatabase() and table=%(table)s",
+        {"table": tables.daily_history},
     )[0]
     metrics = {
         **result,
+        "variant": args.variant,
         "workers": args.workers,
         "elapsed_seconds": round(elapsed, 3),
         "page_count": int(page_count or 0),
@@ -87,7 +100,9 @@ def main(argv: list[str] | None = None) -> int:
         "retry_count": int((attempt_count or 0) - (page_count or 0)),
         "pages_per_second": round((page_count or 0) / elapsed, 3) if elapsed else 0,
         "rows_per_second": round(result["inserted_rows"] / elapsed, 3) if elapsed else 0,
-        "tables": BENCHMARK_HISTORY_BACKFILL_TABLES.names(),
+        "active_part_count": int(part_count),
+        "partition_count": int(partition_count),
+        "tables": tables.names(),
     }
     print(json.dumps(metrics, ensure_ascii=False, default=str))
     return 0 if result["status"] == "succeeded" else 1

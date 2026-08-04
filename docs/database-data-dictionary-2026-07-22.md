@@ -66,6 +66,8 @@
 
 `mootdx_history_benchmark_runs`、`mootdx_history_benchmark_members`、`mootdx_history_benchmark_progress` 和 `mootdx_history_benchmark_daily_history` 为一次性性能基准专用表，结构与历史回填表相同，但仅可由 `scripts/benchmark_mootdx_daily_history.py` 精确重建；它们不得作为下游数据源。
 
+`mootdx_history_benchmark_v2_runs`、`mootdx_history_benchmark_v2_members`、`mootdx_history_benchmark_v2_progress` 和 `mootdx_history_benchmark_v2_daily_history` 是同一基准的年分区实验表；同样仅供测试与对比，禁止下游读取。
+
 字段：`datetime`（K 线时间）、`trade_date`（交易日）、`frequency`（频率，如 `daily`、`5m`）、`symbol`（证券代码）、`open/high/low/close`（开高低收）、`volume`（成交量）、`amount`（成交额）、`source`（数据源）、`ingested_at`（写入时间）、`raw_json`（原始响应）、`ingest_seq`（输入批次序号；`0` 为迁移/历史基线）。
 
 ### `mootdx_index_kline`（正式读取入口）

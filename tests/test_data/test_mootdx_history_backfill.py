@@ -229,3 +229,18 @@ def test_history_writer_splits_a_batch_before_the_clickhouse_partition_limit() -
         [date(2024, 1, 1), date(2024, 2, 1)],
         [date(2024, 3, 1)],
     ]
+
+
+def test_history_rows_uses_tuple_iteration_without_dataframe_iterrows() -> None:
+    from src.data.mootdx_history_backfill import history_rows
+
+    frame = pd.DataFrame([
+        {"symbol": "000001.SZ", "date": date(2026, 8, 4), "open": 10, "high": 11, "low": 9, "close": 10.5, "volume": 100, "amount": 1000},
+    ])
+    frame.iterrows = lambda: (_ for _ in ()).throw(AssertionError("iterrows must not be used"))
+
+    rows = history_rows(frame, "run", date(2026, 8, 4))
+
+    assert rows == [
+        ("000001.SZ", date(2026, 8, 4), 10.0, 11.0, 9.0, 10.5, 100, 1000.0, "mootdx", "run", date(2026, 8, 4), "{}")
+    ]

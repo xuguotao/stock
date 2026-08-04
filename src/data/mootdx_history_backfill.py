@@ -253,7 +253,7 @@ def run_mootdx_daily_history_backfill(
                 _validate_page(page, stock.symbol)
                 rows: list[tuple] = []
                 if not page.empty:
-                    rows = [_history_row(row, run_id, now) for _, row in page.iterrows()]
+                    rows = history_rows(page, run_id, now)
                     row_count += len(rows)
                     page_count += 1
                     dates.extend(page["date"].tolist())
@@ -323,9 +323,15 @@ def _validate_page(page: pd.DataFrame, symbol: str) -> None:
         raise ValueError("invalid daily history page values")
 
 
-def _history_row(row: pd.Series, run_id: str, ingested_at: datetime) -> tuple:
-    return (str(row["symbol"]), row["date"], float(row["open"]), float(row["high"]), float(row["low"]),
-            float(row["close"]), int(row["volume"]), float(row["amount"]), "mootdx", run_id, ingested_at, "{}")
+def history_rows(page: pd.DataFrame, run_id: str, ingested_at: datetime) -> list[tuple]:
+    """Convert a validated history page without per-row Series allocation."""
+    return [
+        (
+            str(row.symbol), row.date, float(row.open), float(row.high), float(row.low),
+            float(row.close), int(row.volume), float(row.amount), "mootdx", run_id, ingested_at, "{}",
+        )
+        for row in page.itertuples(index=False)
+    ]
 
 
 def _market(symbol: str) -> int:

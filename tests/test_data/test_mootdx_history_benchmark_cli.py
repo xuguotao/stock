@@ -21,3 +21,9 @@ def test_benchmark_cli_defaults_to_one_thousand_symbols_and_twelve_workers() -> 
     assert args.limit == 1000
     assert args.workers == 12
     assert args.recreate_tables is True
+
+
+def test_benchmark_cli_accepts_the_year_partitioned_v2_variant() -> None:
+    args = _module().parse_args(["--variant", "v2"])
+
+    assert args.variant == "v2"
