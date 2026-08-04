@@ -57,25 +57,12 @@ class HistoryBackfillTables:
 
 
 DEFAULT_HISTORY_BACKFILL_TABLES = HistoryBackfillTables()
-BENCHMARK_HISTORY_BACKFILL_TABLES = HistoryBackfillTables(
-    runs="mootdx_history_benchmark_runs",
-    members="mootdx_history_benchmark_members",
-    progress="mootdx_history_benchmark_progress",
-    daily_history="mootdx_history_benchmark_daily_history",
-)
 
 
 def ensure_mootdx_history_tables(client: Any, tables: HistoryBackfillTables = DEFAULT_HISTORY_BACKFILL_TABLES) -> None:
     """Create storage used only by the manually-run maximum-history backfill."""
     for sql in history_backfill_table_sql(tables):
         client.execute(sql)
-
-
-def recreate_mootdx_history_benchmark_tables(client: Any) -> None:
-    """Recreate only the fixed disposable benchmark namespace."""
-    for table in BENCHMARK_HISTORY_BACKFILL_TABLES.names():
-        client.execute(f"drop table if exists {table}")
-    ensure_mootdx_history_tables(client, BENCHMARK_HISTORY_BACKFILL_TABLES)
 
 
 def _insert_rows(client: Any, table: str, rows: list[tuple]) -> None:
