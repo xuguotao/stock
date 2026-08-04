@@ -44,6 +44,12 @@ def ensure_mootdx_tables(client: Any) -> None:
     client.execute(MOOTDX_DAILY_XDXR_EVENTS_VIEW_SQL)
 
 
+def ensure_mootdx_history_tables(client: Any) -> None:
+    """Create storage used only by the manually-run maximum-history backfill."""
+    for sql in MOOTDX_HISTORY_TABLE_SQL:
+        client.execute(sql)
+
+
 def _insert_rows(client: Any, table: str, rows: list[tuple]) -> None:
     if table == "mootdx_stock_catalog":
         client.execute(
@@ -331,6 +337,42 @@ def _write_run_row(
 
 
 insert_rows = _insert_rows
+
+
+MOOTDX_HISTORY_TABLE_SQL = [
+    """
+    create table if not exists mootdx_history_backfill_runs (
+        run_id String, status LowCardinality(String), started_at DateTime,
+        finished_at Nullable(DateTime), universe_captured_at DateTime,
+        include_beijing UInt8, include_st UInt8, universe_symbol_count UInt32,
+        universe_content_hash String, server_pool_json String, params_json String,
+        result_json String, error String, updated_at DateTime
+    ) engine = ReplacingMergeTree(updated_at) order by run_id
+    """,
+    """
+    create table if not exists mootdx_history_backfill_members (
+        run_id String, symbol String, market UInt8, code String, name String,
+        is_st UInt8, captured_at DateTime, raw_json String
+    ) engine = MergeTree order by (run_id, symbol)
+    """,
+    """
+    create table if not exists mootdx_history_backfill_progress (
+        run_id String, symbol String, status LowCardinality(String), next_start UInt32,
+        page_count UInt32, row_count UInt64, earliest_date Nullable(Date),
+        latest_date Nullable(Date), attempt_count UInt16, last_server String,
+        last_error String, updated_at DateTime
+    ) engine = ReplacingMergeTree(updated_at) order by (run_id, symbol)
+    """,
+    """
+    create table if not exists mootdx_stock_daily_history (
+        symbol String, trade_date Date, open Float64, high Float64, low Float64,
+        close Float64, volume UInt64, amount Float64, source LowCardinality(String),
+        backfill_run_id String, ingested_at DateTime, raw_json String
+    ) engine = ReplacingMergeTree(ingested_at)
+    partition by toYYYYMM(trade_date)
+    order by (symbol, trade_date)
+    """,
+]
 
 
 MOOTDX_TABLE_SQL = [

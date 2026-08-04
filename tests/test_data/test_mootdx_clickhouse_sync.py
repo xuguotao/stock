@@ -77,6 +77,22 @@ def test_clickhouse_insert_helper_keeps_xdxr_symbol_audit_shape() -> None:
     assert rows == [("run", "000001.SZ")]
 
 
+def test_history_backfill_tables_are_isolated_and_keep_daily_history_without_ttl() -> None:
+    from src.data.mootdx_sync.clickhouse import ensure_mootdx_history_tables
+
+    client = FakeClickHouse()
+    ensure_mootdx_history_tables(client)
+
+    ddl = "\n".join(client.sql).lower()
+    assert "create table if not exists mootdx_history_backfill_runs" in ddl
+    assert "create table if not exists mootdx_history_backfill_members" in ddl
+    assert "create table if not exists mootdx_history_backfill_progress" in ddl
+    assert "create table if not exists mootdx_stock_daily_history" in ddl
+    assert "partition by toyyyymm(trade_date)" in ddl
+    history_ddl = ddl[ddl.index("create table if not exists mootdx_stock_daily_history"):]
+    assert " ttl " not in history_ddl
+
+
 class IngestionSequenceClickHouse(FakeClickHouse):
     """In-memory sequence responses for the append-only ingestion run audit."""
 

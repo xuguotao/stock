@@ -9,6 +9,9 @@ from src.data.mootdx_source import MootdxSource, normalize_mootdx_bars, normaliz
 
 
 class FakeMootdxClient:
+    def __init__(self) -> None:
+        self.bar_calls: list[tuple[str, str | int, int, int]] = []
+
     def stocks(self, market: int) -> pd.DataFrame:
         if market == 0:
             return pd.DataFrame([
@@ -41,6 +44,7 @@ class FakeMootdxClient:
         ])
 
     def bars(self, symbol: str, frequency: str | int, start: int = 0, offset: int = 800, **kwargs) -> pd.DataFrame:
+        self.bar_calls.append((symbol, frequency, start, offset))
         return pd.DataFrame(
             [
                 {
@@ -74,6 +78,29 @@ def test_fetch_stock_list_normalizes_supported_markets() -> None:
 
     assert [item.symbol for item in stocks] == ["000001.SZ", "600519.SH", "920001.BJ"]
     assert [item.name for item in stocks] == ["平安银行", "贵州茅台", "北证样本"]
+
+
+def test_fetch_stock_list_reads_beijing_from_raw_tdx_client_when_mootdx_rejects_market_two() -> None:
+    class RawClient:
+        def get_security_count(self, market):
+            assert market == 2
+            return 1
+
+        def get_security_list(self, market, start):
+            assert (market, start) == (2, 0)
+            return [{"code": "920001", "name": "北证样本"}]
+
+    class Client(FakeMootdxClient):
+        client = RawClient()
+
+        def stocks(self, market):
+            if market == 2:
+                raise RuntimeError("市场代码错误, 目前只支持沪深市场")
+            return super().stocks(market)
+
+    stocks = MootdxSource(client=Client(), include_beijing=True).fetch_stock_list()
+
+    assert [item.symbol for item in stocks] == ["000001.SZ", "600519.SH", "920001.BJ"]
 
 
 def test_fetch_realtime_quotes_normalizes_project_quote_schema() -> None:
@@ -124,6 +151,17 @@ def test_fetch_daily_bars_filters_range_and_uses_project_schema() -> None:
         "adjusted_close": 10.4,
         "symbol": "000001.SZ",
     }
+
+
+def test_fetch_daily_history_page_forwards_page_offset_without_date_filtering() -> None:
+    client = FakeMootdxClient()
+    source = MootdxSource(client=client)
+
+    bars = source.fetch_daily_history_page("000001.SZ", start=800, offset=999)
+
+    assert client.bar_calls == [("000001", "day", 800, 800)]
+    assert list(bars.columns) == ["date", "open", "high", "low", "close", "volume", "amount", "adjusted_close", "symbol"]
+    assert bars["date"].tolist() == [date(2026, 7, 9), date(2026, 7, 9)]
 
 
 def test_fetch_intraday_bars_normalizes_datetime_and_frequency_alias() -> None:

@@ -174,7 +174,12 @@ class MootdxSource(DataSourceBase):
         seen: set[str] = set()
         for market in markets:
             self._wait_for_rate_limit()
-            frame = client.stocks(market=market)
+            try:
+                frame = client.stocks(market=market)
+            except Exception:
+                if market != 2:
+                    raise
+                frame = _beijing_stock_frame(client)
             if frame is None or frame.empty or "code" not in frame.columns:
                 continue
             for _, row in frame.iterrows():
@@ -228,6 +233,46 @@ class MootdxSource(DataSourceBase):
         })
         mask = (daily["date"] >= start) & (daily["date"] <= end)
         return daily.loc[mask].sort_values("date").reset_index(drop=True)
+
+    def fetch_daily_history_page(
+        self,
+        symbol: str,
+        *,
+        start: int,
+        offset: int = 800,
+    ) -> pd.DataFrame:
+        """Return one unfiltered, newest-to-oldest-offset page of daily bars.
+
+        Mootdx caps a single daily-bar request at 800 rows.  Long-running
+        history backfills advance ``start`` by the returned page size and own
+        persistence and retry policy outside this source adapter.
+        """
+        if start < 0:
+            raise ValueError("daily history page start must be non-negative")
+        if offset <= 0:
+            raise ValueError("daily history page offset must be positive")
+        client = self._client_instance()
+        self._wait_for_rate_limit()
+        frame = client.bars(
+            symbol=_code(symbol),
+            frequency=MOOTDX_FREQUENCIES["daily"],
+            start=start,
+            offset=min(offset, 800),
+        )
+        normalized = normalize_mootdx_bars(frame, symbol)
+        if normalized.empty:
+            return pd.DataFrame(columns=["date", "open", "high", "low", "close", "volume", "amount", "adjusted_close", "symbol"])
+        return pd.DataFrame({
+            "date": normalized["datetime"].dt.date,
+            "open": normalized["open"],
+            "high": normalized["high"],
+            "low": normalized["low"],
+            "close": normalized["close"],
+            "volume": normalized["volume"],
+            "amount": normalized["amount"],
+            "adjusted_close": normalized["close"],
+            "symbol": normalized["symbol"],
+        }).sort_values("date", ascending=False).reset_index(drop=True)
 
     def fetch_intraday_bars(
         self,
@@ -431,6 +476,19 @@ def _symbol_for_market(code: str, market: int) -> str:
     if suffix is None:
         return format_symbol(code)
     return f"{code.zfill(6)}.{suffix}"
+
+
+def _beijing_stock_frame(client: Any) -> pd.DataFrame:
+    """Use TDX's raw market-2 listing API, which Mootdx 0.11 does not expose."""
+    raw_client = getattr(client, "client", None)
+    if raw_client is None:
+        return pd.DataFrame()
+    count = int(raw_client.get_security_count(market=2) or 0)
+    rows: list[dict[str, Any]] = []
+    for start in range(0, count, 1000):
+        batch = raw_client.get_security_list(market=2, start=start) or []
+        rows.extend(batch)
+    return pd.DataFrame(rows)
 
 
 def _symbol_from_row(code: str, row: pd.Series) -> str:
