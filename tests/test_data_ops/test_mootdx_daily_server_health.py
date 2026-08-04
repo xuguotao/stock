@@ -180,7 +180,7 @@ def test_short_daily_response_is_invalid() -> None:
     assert result["daily_samples"]["688277.SH"]["failure_class"] == "invalid_ohlcv"
 
 
-def test_select_healthy_servers_orders_by_score_then_latency_and_keeps_five() -> None:
+def test_select_healthy_servers_orders_by_score_then_latency_and_keeps_every_healthy_server() -> None:
     results = [
         {"status": "healthy", "host": f"1.1.1.{number}", "port": 7709, "server": f"1.1.1.{number}:7709", "site": "test", "score": score, "latency_ms": latency}
         for number, score, latency in [(1, 3, 20), (2, 4, 90), (3, 4, 10), (4, 3, 5), (5, 3, 6), (6, 3, 7)]
@@ -188,7 +188,7 @@ def test_select_healthy_servers_orders_by_score_then_latency_and_keeps_five() ->
 
     selected = select_healthy_servers(results, checked_at=CHECKED_AT)
 
-    assert [item["server"] for item in selected] == ["1.1.1.3:7709", "1.1.1.2:7709", "1.1.1.4:7709", "1.1.1.5:7709", "1.1.1.6:7709"]
+    assert [item["server"] for item in selected] == ["1.1.1.3:7709", "1.1.1.2:7709", "1.1.1.4:7709", "1.1.1.5:7709", "1.1.1.6:7709", "1.1.1.1:7709"]
     assert all(item["checked_at"] == "2026-08-04T08:00:00Z" for item in selected)
 
 

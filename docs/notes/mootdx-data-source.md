@@ -28,7 +28,7 @@ DATA_OPS_RUNTIME_DIR=/srv/data-ops/runtime \
 输出文件名固定为 `mootdx_daily_servers.json`，并以同目录临时文件、`fsync`、`os.replace()` 写入，读取方不会看到半截 JSON。顶层字段包括：
 
 - `schema_version`、`checked_at`、`expires_at`；
-- `healthy_servers`：本轮可用池，最多五台，每项有 `host`、`port`、`server`、`score`、`latency_ms`、`checked_at`；
+- `healthy_servers`：本轮通过业务校验的全部可用服务器，按评分和延迟排序；每项有 `host`、`port`、`server`、`score`、`latency_ms`、`checked_at`；
 - `previous_healthy_servers`：本轮开始前仍有效的池；
 - `all_results`：所有候选的 TCP、报价、每只哨兵日线、失败类别及耗时；
 - `summary`：统计、`available`、`unavailable_reason` 和是否保留旧池。

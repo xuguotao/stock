@@ -204,7 +204,7 @@ def has_valid_ohlcv(frame: pd.DataFrame) -> bool:
 
 
 def select_healthy_servers(results: Sequence[Mapping[str, Any]], *, checked_at: datetime) -> list[dict[str, Any]]:
-    """Return at most five servers ordered by useful daily coverage then latency."""
+    """Return every healthy server ordered by useful daily coverage then latency."""
     selected = [item for item in results if item.get("status") == "healthy"]
     selected.sort(key=lambda item: (-int(item.get("score", 0)), float(item.get("latency_ms", float("inf"))), str(item.get("host", "")), int(item.get("port", 0))))
     return [
@@ -216,7 +216,7 @@ def select_healthy_servers(results: Sequence[Mapping[str, Any]], *, checked_at: 
             "latency_ms": float(item["latency_ms"]),
             "checked_at": iso_datetime(checked_at),
         }
-        for item in selected[:5]
+        for item in selected
     ]
 
 
