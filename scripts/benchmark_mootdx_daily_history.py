@@ -18,9 +18,7 @@ from src.data.mootdx_history_backfill import run_mootdx_daily_history_backfill
 from src.data.mootdx_source import MootdxSource
 from src.data.mootdx_sync.clickhouse import (
     BENCHMARK_HISTORY_BACKFILL_TABLES,
-    BENCHMARK_V2_HISTORY_BACKFILL_TABLES,
     recreate_mootdx_history_benchmark_tables,
-    recreate_mootdx_history_benchmark_v2_tables,
 )
 from src.data_ops.mootdx_daily_server_health import read_runtime_config
 
@@ -30,7 +28,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--limit", type=int, default=1000, choices=range(1, 10001), metavar="1..10000")
     parser.add_argument("--workers", type=int, default=12, choices=range(1, 22), metavar="1..21")
     parser.add_argument("--max-attempts", type=int, default=3, choices=range(1, 6))
-    parser.add_argument("--variant", choices=("v1", "v2"), default="v1")
     parser.add_argument("--recreate-tables", action="store_true", default=True)
     parser.add_argument("--keep-tables", action="store_false", dest="recreate_tables")
     return parser.parse_args(argv)
@@ -61,12 +58,9 @@ def main(argv: list[str] | None = None) -> int:
     if len(servers) < args.workers:
         raise RuntimeError(f"benchmark needs {args.workers} healthy servers; only {len(servers)} available")
     client = ClickHouseStockDataSource()._client_instance()
-    tables = BENCHMARK_V2_HISTORY_BACKFILL_TABLES if args.variant == "v2" else BENCHMARK_HISTORY_BACKFILL_TABLES
+    tables = BENCHMARK_HISTORY_BACKFILL_TABLES
     if args.recreate_tables:
-        if args.variant == "v2":
-            recreate_mootdx_history_benchmark_v2_tables(client)
-        else:
-            recreate_mootdx_history_benchmark_tables(client)
+        recreate_mootdx_history_benchmark_tables(client)
     source = _source_factory(servers)(0)
     server_text = [f"{host}:{port}" for host, port in servers]
     started = perf_counter()
@@ -92,7 +86,6 @@ def main(argv: list[str] | None = None) -> int:
     )[0]
     metrics = {
         **result,
-        "variant": args.variant,
         "workers": args.workers,
         "elapsed_seconds": round(elapsed, 3),
         "page_count": int(page_count or 0),
