@@ -20,6 +20,9 @@ BAOSTOCK_TABLE_SQL = (
         returned_rows UInt64, written_rows UInt64, error_summary String
     ) engine = MergeTree order by (task_key, started_at, run_id)
     """,
+    """create table if not exists baostock_trade_dates (run_id String, observed_at DateTime, ingested_at DateTime, calendar_date Date, is_trading_day UInt8, query_start_date Date, query_end_date Date, raw_json String) engine = MergeTree partition by toYYYY(calendar_date) order by (calendar_date, observed_at, run_id)""",
+    """create table if not exists baostock_stock_catalog (run_id String, observed_at DateTime, ingested_at DateTime, as_of_date Date, symbol String, code String, name String, status String, raw_json String) engine = MergeTree partition by toYYYYMM(as_of_date) order by (as_of_date, symbol, observed_at, run_id)""",
+    """create table if not exists baostock_stock_basic (run_id String, observed_at DateTime, ingested_at DateTime, symbol String, code String, ipo_date Nullable(Date), out_date Nullable(Date), type String, status String, raw_json String) engine = MergeTree partition by toYYYYMM(observed_at) order by (symbol, observed_at, run_id)""",
 )
 
 
@@ -65,3 +68,8 @@ def insert_ingestion_run(client: Any, row: BaostockIngestionRun) -> None:
         f"({', '.join(BAOSTOCK_INGESTION_RUN_COLUMNS)}) values",
         [row.as_tuple()],
     )
+
+
+def insert_raw_rows(client: Any, table: str, columns: tuple[str, ...], rows: list[tuple[object, ...]]) -> None:
+    if rows:
+        client.execute(f"insert into {table} ({', '.join(columns)}) values", rows)

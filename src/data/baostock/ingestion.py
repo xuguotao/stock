@@ -1,0 +1,48 @@
+"""Manual Phase-1 Baostock metadata ingestion orchestration."""
+from __future__ import annotations
+from datetime import datetime
+import json
+from typing import Any
+from .client import BaostockClient
+from .clickhouse import BaostockIngestionRun, ensure_baostock_tables, insert_ingestion_run, insert_raw_rows
+from .trade_dates import collect_trade_dates
+from .stock_catalog import collect_stock_catalog
+from .stock_basic import collect_stock_basic
+
+def run_baostock_metadata(*, task_key: str, params: dict[str, Any], run_id: str, client: Any | None = None, source: BaostockClient | None = None) -> dict[str, Any]:
+    if client is None:
+        from src.data.clickhouse_source import ClickHouseStockDataSource
+        client = ClickHouseStockDataSource()._client_instance()
+    ensure_baostock_tables(client)
+    source = source or BaostockClient()
+    now = datetime.now()
+    insert_ingestion_run(client, BaostockIngestionRun(run_id, task_key, now, None, "running", json.dumps(params, ensure_ascii=False, sort_keys=True), "baostock-0.9.3", 0, 0, ""))
+    try:
+      with source.session() as session:
+        if task_key == "baostock_trade_dates_sync":
+            values = collect_trade_dates(session, params["start_date"], params["end_date"])
+            insert_raw_rows(client, "baostock_trade_dates", ("run_id","observed_at","ingested_at","calendar_date","is_trading_day","query_start_date","query_end_date","raw_json"), [(run_id,now,now,row["calendar_date"],int(row["is_trading_day"] or 0),row["query_start_date"],row["query_end_date"],row["raw_json"]) for row in values])
+            result = {"returned_rows": len(values), "written_rows": len(values), "failures": []}
+        if task_key == "baostock_stock_catalog_sync":
+            values = collect_stock_catalog(session, params["as_of_date"])
+            insert_raw_rows(client, "baostock_stock_catalog", ("run_id","observed_at","ingested_at","as_of_date","symbol","code","name","status","raw_json"), [(run_id,now,now,row["as_of_date"],row["symbol"],row["code"],row["name"],row["status"],row["raw_json"]) for row in values])
+            result = {"returned_rows": len(values), "written_rows": len(values), "failures": []}
+        if task_key == "baostock_stock_basic_sync":
+            symbols = params.get("symbols") or _catalog_symbols(client, params["catalog_as_of_date"])
+            values, failures = collect_stock_basic(session, symbols=symbols)
+            insert_raw_rows(client, "baostock_stock_basic", ("run_id","observed_at","ingested_at","symbol","code","ipo_date","out_date","type","status","raw_json"), [(run_id,now,now,row["symbol"],row["code"],row["ipo_date"] or None,row["out_date"] or None,row["type"],row["status"],row["raw_json"]) for row in values])
+            result = {"returned_rows": len(values) + len(failures), "written_rows": len(values), "failures": failures}
+        else:
+            raise ValueError(f"unsupported Baostock metadata task: {task_key}")
+      insert_ingestion_run(client, BaostockIngestionRun(run_id, task_key, now, datetime.now(), "success", json.dumps(params, ensure_ascii=False, sort_keys=True), "baostock-0.9.3", result["returned_rows"], result["written_rows"], ""))
+      return result
+    except Exception as exc:
+      insert_ingestion_run(client, BaostockIngestionRun(run_id, task_key, now, datetime.now(), "failed", json.dumps(params, ensure_ascii=False, sort_keys=True), "baostock-0.9.3", 0, 0, str(exc)[:500]))
+      raise
+
+
+def _catalog_symbols(client: Any, as_of_date: str) -> list[str]:
+    return [str(row[0]) for row in client.execute(
+        "select distinct symbol from baostock_stock_catalog where as_of_date = %(as_of_date)s",
+        {"as_of_date": as_of_date},
+    )]

@@ -33,6 +33,11 @@ def validate_baostock_task_params(task_key: str, params: dict[str, Any]) -> dict
     definition = BAOSTOCK_TASK_BY_KEY.get(task_key)
     if definition is None:
         raise ValueError(f"unknown Baostock task: {task_key}")
+    if task_key == "baostock_stock_basic_sync":
+        modes = [name for name in ("symbols", "catalog_as_of_date") if params.get(name) not in (None, "", [])]
+        if len(modes) != 1 or set(params) - set(modes):
+            raise ValueError("baostock_stock_basic_sync requires exactly one of symbols or catalog_as_of_date")
+        return {name: params[name] for name in modes}
     missing = [name for name in definition.required_params if name not in params or params[name] in (None, "", [])]
     if missing:
         raise ValueError(f"{task_key} required parameters missing: {', '.join(missing)}")

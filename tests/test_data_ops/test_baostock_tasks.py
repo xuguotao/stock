@@ -45,3 +45,11 @@ def test_runner_fails_baostock_task_before_handler_when_schema_contract_is_incom
     result = DataOpsRunner(repository=repo, handlers={"baostock_ingestion_audit": handler}, config=DataOpsRunnerConfig("runner", once=True), clock=lambda: datetime(2026, 8, 5)).run_once()
     assert called is False
     assert result == {"executed": 0, "failed": 1, "skipped": 0}
+
+
+def test_metadata_handler_passes_validated_request_and_runner_id() -> None:
+    from src.data_ops.handlers import build_default_handlers
+    calls = []
+    handler = build_default_handlers(baostock_metadata_runner=lambda **kwargs: calls.append(kwargs) or {"written_rows": 1})["baostock_trade_dates_sync"]
+    assert handler({"start_date": "2026-01-01", "end_date": "2026-01-02", "runner_run_id": "run-1"}) == {"written_rows": 1}
+    assert calls == [{"task_key": "baostock_trade_dates_sync", "params": {"start_date": "2026-01-01", "end_date": "2026-01-02"}, "run_id": "run-1"}]
