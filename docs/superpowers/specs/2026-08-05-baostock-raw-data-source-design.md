@@ -85,17 +85,17 @@ src/data_ops/baostock_tasks.py
 
 ### Phase 1：基础元数据
 
-- [x] **B4：交易日历**
+- [ ] **B4：交易日历（实现已提交，受控运行验收待执行）**
   - 表：`baostock_trade_dates`；任务：`baostock_trade_dates_sync`。
   - 参数：必填 `start_date`、`end_date`，不允许无边界回填。
   - 验收：交易日标记、查询范围、原始响应和运行审计均可按 `run_id` 查询。
 
-- [x] **B5：证券目录快照**
+- [ ] **B5：证券目录快照（实现已提交，受控运行验收待执行）**
   - 表：`baostock_stock_catalog`；任务：`baostock_stock_catalog_sync`。
   - 参数：必填 `as_of_date`；每次保存完整源端快照，不跨源去重或修正状态。
   - 验收：同一标的不同日期快照可并存；空结果与请求失败清晰区分。
 
-- [x] **B6：证券基础信息**
+- [ ] **B6：证券基础信息（实现已提交，受控运行验收待执行）**
   - 表：`baostock_stock_basic`；任务：`baostock_stock_basic_sync`。
   - 参数：显式 `symbols`，或显式指定已落库 Baostock 目录的快照日期；不得读取 Mootdx 标的池。
   - 验收：上市/退市、类型、状态与源字段完整保存；逐标的失败不影响成功项。
