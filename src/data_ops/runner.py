@@ -14,6 +14,7 @@ from typing import Any, Callable
 from src.data_ops.config import load_data_ops_config
 from src.data_ops.handlers import TaskHandler, build_default_handlers
 from src.data_ops.mootdx_tasks import MOOTDX_TASK_KEYS
+from src.data_ops.baostock_tasks import BAOSTOCK_TASK_KEYS
 from src.data_ops.models import (
     encode_progress_message,
     canonicalize_manual_override,
@@ -39,6 +40,7 @@ TASK_GROUPS: dict[str, set[str]] = {
         "mootdx_daily_gap_verify",
         "mootdx_daily_gap_review",
         *MOOTDX_TASK_KEYS,
+        *BAOSTOCK_TASK_KEYS,
     },
 }
 
@@ -234,6 +236,10 @@ class DataOpsRunner:
             logging.exception("mootdx reconcile residual-gap verification follow-up failed")
 
     def _assert_task_runtime_compatibility(self, task_key: str) -> None:
+        if task_key in BAOSTOCK_TASK_KEYS:
+            checker = getattr(self.repository, "assert_baostock_write_contract", None)
+            if callable(checker):
+                checker()
         if task_key not in MOOTDX_KLINE_CONTRACT_TASK_KEYS:
             return
         checker = getattr(self.repository, "assert_mootdx_kline_write_contract", None)

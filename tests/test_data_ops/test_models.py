@@ -39,6 +39,10 @@ def test_default_task_configs_cover_first_runner_tasks() -> None:
         "mootdx_daily_kline_reconcile",
         "mootdx_xdxr_sync",
         "stock_universe_profile_refresh",
+        "baostock_ingestion_audit",
+        "baostock_trade_dates_sync",
+        "baostock_stock_catalog_sync",
+        "baostock_stock_basic_sync",
     ]
     assert all(
         config.enabled
@@ -46,6 +50,7 @@ def test_default_task_configs_cover_first_runner_tasks() -> None:
         if config.task_key not in {
             "stock_readiness_repair", "minute5_quality_repair", "data_health_repair",
             "mootdx_daily_gap_repair", "mootdx_daily_gap_verify", "mootdx_daily_gap_review",
+            "baostock_ingestion_audit", "baostock_trade_dates_sync", "baostock_stock_catalog_sync", "baostock_stock_basic_sync",
         }
     )
     assert next(config for config in configs if config.task_key == "stock_readiness_repair").enabled is False

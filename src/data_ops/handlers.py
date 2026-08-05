@@ -11,6 +11,7 @@ from src.data.clickhouse_source import ClickHouseStockDataSource
 from src.data.mootdx_source import MootdxSource
 from src.data_ops.mootdx_daily_server_health import refresh_daily_servers, runtime_config_path
 from src.data_ops.mootdx_tasks import MOOTDX_TASK_BY_KEY
+from src.data_ops.baostock_tasks import BAOSTOCK_TASK_BY_KEY, validate_baostock_task_params
 from src.trading.scheduler import TradingScheduler
 from src.web.backend.data_health_repair import build_data_health_repair_plan
 from src.web.backend.minute5_quality import Minute5QualityService
@@ -160,6 +161,19 @@ def build_default_handlers(
         },
         "stock_universe_profile_refresh": lambda params: run_stock_universe_profile_refresh(params, stock_universe_profile_runner),
         "research_adjustment_refresh": lambda _params: research_adjustment_refresh_runner(),
+        **{task_key: lambda params, task_key=task_key: run_baostock_framework_task(task_key, params)
+           for task_key in BAOSTOCK_TASK_BY_KEY},
+    }
+
+
+def run_baostock_framework_task(task_key: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Validate the durable request contract; source access begins in later phases."""
+    request = {key: value for key, value in params.items() if key not in {"progress", "manual_trigger", "manual_request_id", "runner_run_id"}}
+    validate_baostock_task_params(task_key, request)
+    return {
+        "request_id": str(params.get("manual_request_id") or ""),
+        "run_id": str(params.get("runner_run_id") or ""),
+        "status": "framework_ready",
     }
 
 
