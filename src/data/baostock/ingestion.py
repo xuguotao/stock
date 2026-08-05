@@ -1,6 +1,6 @@
 """Manual Phase-1 Baostock metadata ingestion orchestration."""
 from __future__ import annotations
-from datetime import datetime
+from datetime import date, datetime
 import json
 from typing import Any
 from .client import BaostockClient
@@ -21,16 +21,16 @@ def run_baostock_metadata(*, task_key: str, params: dict[str, Any], run_id: str,
       with source.session() as session:
         if task_key == "baostock_trade_dates_sync":
             values = collect_trade_dates(session, params["start_date"], params["end_date"])
-            insert_raw_rows(client, "baostock_trade_dates", ("run_id","observed_at","ingested_at","calendar_date","is_trading_day","query_start_date","query_end_date","raw_json"), [(run_id,now,now,row["calendar_date"],int(row["is_trading_day"] or 0),row["query_start_date"],row["query_end_date"],row["raw_json"]) for row in values])
+            insert_raw_rows(client, "baostock_trade_dates", ("run_id","observed_at","ingested_at","calendar_date","is_trading_day","query_start_date","query_end_date","raw_json"), [(run_id,now,now,_date(row["calendar_date"]),int(row["is_trading_day"] or 0),_date(row["query_start_date"]),_date(row["query_end_date"]),row["raw_json"]) for row in values])
             result = {"returned_rows": len(values), "written_rows": len(values), "failures": []}
-        if task_key == "baostock_stock_catalog_sync":
+        elif task_key == "baostock_stock_catalog_sync":
             values = collect_stock_catalog(session, params["as_of_date"])
-            insert_raw_rows(client, "baostock_stock_catalog", ("run_id","observed_at","ingested_at","as_of_date","symbol","code","name","status","raw_json"), [(run_id,now,now,row["as_of_date"],row["symbol"],row["code"],row["name"],row["status"],row["raw_json"]) for row in values])
+            insert_raw_rows(client, "baostock_stock_catalog", ("run_id","observed_at","ingested_at","as_of_date","symbol","code","name","status","raw_json"), [(run_id,now,now,_date(row["as_of_date"]),row["symbol"],row["code"],row["name"],row["status"],row["raw_json"]) for row in values])
             result = {"returned_rows": len(values), "written_rows": len(values), "failures": []}
-        if task_key == "baostock_stock_basic_sync":
+        elif task_key == "baostock_stock_basic_sync":
             symbols = params.get("symbols") or _catalog_symbols(client, params["catalog_as_of_date"])
             values, failures = collect_stock_basic(session, symbols=symbols)
-            insert_raw_rows(client, "baostock_stock_basic", ("run_id","observed_at","ingested_at","symbol","code","ipo_date","out_date","type","status","raw_json"), [(run_id,now,now,row["symbol"],row["code"],row["ipo_date"] or None,row["out_date"] or None,row["type"],row["status"],row["raw_json"]) for row in values])
+            insert_raw_rows(client, "baostock_stock_basic", ("run_id","observed_at","ingested_at","symbol","code","ipo_date","out_date","type","status","raw_json"), [(run_id,now,now,row["symbol"],row["code"],_date(row["ipo_date"]) if row["ipo_date"] else None,_date(row["out_date"]) if row["out_date"] else None,row["type"],row["status"],row["raw_json"]) for row in values])
             result = {"returned_rows": len(values) + len(failures), "written_rows": len(values), "failures": failures}
         else:
             raise ValueError(f"unsupported Baostock metadata task: {task_key}")
@@ -46,3 +46,7 @@ def _catalog_symbols(client: Any, as_of_date: str) -> list[str]:
         "select distinct symbol from baostock_stock_catalog where as_of_date = %(as_of_date)s",
         {"as_of_date": as_of_date},
     )]
+
+
+def _date(value: str) -> date:
+    return date.fromisoformat(value)
