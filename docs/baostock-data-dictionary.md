@@ -2,12 +2,12 @@
 
 ## 共通规则
 
-所有表均为 Baostock 独立的追加型 `MergeTree`，无 TTL、无删除策略、无 `ReplacingMergeTree` 去重；记录的唯一性是“同一源响应在同一 `run_id` 中的一次观察”，不同运行可保留相同业务键。除 `baostock_ingestion_runs` 外，每行均含 `run_id String`、`observed_at DateTime`（源端观测时间或请求时间）、`ingested_at DateTime`（写入时间）、`raw_json String`（按源端字段名和值序列化的完整原始行）。数值和日期解析失败保留为空值，同时原值留在 `raw_json`。所有表血缘均仅为 Baostock SDK；不读取、写入、关联或覆盖任何 `mootdx_*` 对象。
+除交易日历外，所有领域表均为 Baostock 独立的追加型 `MergeTree`，无 TTL、无删除策略；记录的唯一性是“同一源响应在同一 `run_id` 中的一次观察”，不同运行可保留相同业务键。`baostock_trade_dates` 是权威日历，使用 `ReplacingMergeTree(observed_at)` 并按 `calendar_date` 去重；每次日历同步后都会 `OPTIMIZE ... FINAL`，普通读取也只应以一个 `calendar_date` 为一行。迁移前的旧日历表会保留为带时间戳的备份，不删除。除 `baostock_ingestion_runs` 外，每行均含 `run_id String`、`observed_at DateTime`（源端观测时间或请求时间）、`ingested_at DateTime`（写入时间）、`raw_json String`（按源端字段名和值序列化的完整原始行）。数值和日期解析失败保留为空值，同时原值留在 `raw_json`。所有表血缘均仅为 Baostock SDK；不读取、写入、关联或覆盖任何 `mootdx_*` 对象。
 
 | 表 | 领域字段（除共通字段） | 分区 / 排序键 | 血缘与业务键 |
 | --- | --- | --- | --- |
 | `baostock_ingestion_runs` | `run_id String`, `task_key String`, `started_at DateTime`, `finished_at Nullable(DateTime)`, `status LowCardinality(String)`, `request_params_json String`, `sdk_version String`, `returned_rows UInt64`, `written_rows UInt64`, `error_summary String` | 不分区 / `(task_key, started_at, run_id)` | 每次 SDK 任务运行的独立审计；`run_id`。 |
-| `baostock_trade_dates` | `calendar_date Date`, `is_trading_day UInt8`, `query_start_date Date`, `query_end_date Date` | `toYYYY(calendar_date)` / `(calendar_date, observed_at, run_id)` | `query_trade_dates`；日期与查询范围。 |
+| `baostock_trade_dates` | `calendar_date Date`, `is_trading_day UInt8`, `query_start_date Date`, `query_end_date Date` | `toYYYYMM(calendar_date)` / `calendar_date` | `query_trade_dates`；权威日期键，保留最新源端观察和请求范围。 |
 | `baostock_stock_catalog` | `as_of_date Date`, `symbol String`, `code String`, `name String`, `type String`, `status String` | `toYYYYMM(as_of_date)` / `(as_of_date, symbol, observed_at, run_id)` | `query_all_stock` 快照；日期、标的。 |
 | `baostock_stock_basic` | `snapshot_date Date`, `symbol String`, `code String`, `name String`, `ipo_date Nullable(Date)`, `out_date Nullable(Date)`, `type String`, `status String` | `toYYYYMM(snapshot_date)` / `(snapshot_date, symbol, observed_at, run_id)` | `query_stock_basic`；快照、标的。 |
 | `baostock_stock_kline` | `symbol String`, `trade_date Date`, `frequency LowCardinality(String)`, `adjust_flag LowCardinality(String)`, `open/high/low/close Nullable(Decimal(20,6))`, `volume Nullable(Decimal(24,4))`, `amount Nullable(Decimal(24,4))`, `turn Nullable(Decimal(16,8))`, `pct_chg Nullable(Decimal(16,8))`, `tradestatus Nullable(UInt8)`, `is_st Nullable(UInt8)` | `toYYYYMM(trade_date)` / `(symbol, frequency, adjust_flag, trade_date, observed_at, run_id)` | `query_history_k_data_plus`；标的、频率、复权、日期。 |

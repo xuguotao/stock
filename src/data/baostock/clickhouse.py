@@ -12,6 +12,23 @@ BAOSTOCK_INGESTION_RUN_COLUMNS = (
     "sdk_version", "returned_rows", "written_rows", "error_summary",
 )
 
+def _table_identifier(value: str) -> str:
+    if not value or not value.replace("_", "").isalnum() or not value[0].isalpha():
+        raise ValueError(f"unsafe ClickHouse table identifier: {value!r}")
+    return value
+
+
+def _trade_dates_table_sql(table: str, *, if_not_exists: bool = False) -> str:
+    table = _table_identifier(table)
+    existence = " if not exists" if if_not_exists else ""
+    return (
+        f"create table{existence} {table} "
+        "(run_id String, observed_at DateTime, ingested_at DateTime, calendar_date Date, "
+        "is_trading_day UInt8, query_start_date Date, query_end_date Date, raw_json String) "
+        "engine = ReplacingMergeTree(observed_at) partition by toYYYYMM(calendar_date) order by calendar_date"
+    )
+
+
 BAOSTOCK_TABLE_SQL = (
     """
     create table if not exists baostock_ingestion_runs (
@@ -20,7 +37,7 @@ BAOSTOCK_TABLE_SQL = (
         returned_rows UInt64, written_rows UInt64, error_summary String
     ) engine = MergeTree order by (task_key, started_at, run_id)
     """,
-    """create table if not exists baostock_trade_dates (run_id String, observed_at DateTime, ingested_at DateTime, calendar_date Date, is_trading_day UInt8, query_start_date Date, query_end_date Date, raw_json String) engine = MergeTree partition by toYYYYMM(calendar_date) order by (calendar_date, observed_at, run_id)""",
+    _trade_dates_table_sql("baostock_trade_dates", if_not_exists=True),
     """create table if not exists baostock_stock_catalog (run_id String, observed_at DateTime, ingested_at DateTime, as_of_date Date, symbol String, code String, name String, status String, raw_json String) engine = MergeTree partition by toYYYYMM(as_of_date) order by (as_of_date, symbol, observed_at, run_id)""",
     """create table if not exists baostock_stock_basic (run_id String, observed_at DateTime, ingested_at DateTime, symbol String, code String, ipo_date Nullable(Date), out_date Nullable(Date), type String, status String, raw_json String) engine = MergeTree partition by toYYYYMM(observed_at) order by (symbol, observed_at, run_id)""",
 )
@@ -73,3 +90,42 @@ def insert_ingestion_run(client: Any, row: BaostockIngestionRun) -> None:
 def insert_raw_rows(client: Any, table: str, columns: tuple[str, ...], rows: list[tuple[object, ...]]) -> None:
     if rows:
         client.execute(f"insert into {table} ({', '.join(columns)}) values", rows)
+
+
+def deduplicate_trade_dates(client: Any) -> None:
+    """Materialize the calendar's replacement rows before ordinary reads."""
+    client.execute("optimize table baostock_trade_dates final")
+
+
+def migrate_trade_dates_to_deduplicated_table(client: Any, *, backup_table: str) -> None:
+    """Replace the legacy append-only calendar without deleting its evidence."""
+    backup_table = _table_identifier(backup_table)
+    replacement_table = "baostock_trade_dates_replacement"
+    for table in (backup_table, replacement_table):
+        if _table_exists(client, table):
+            raise RuntimeError(f"refusing to overwrite existing table: {table}")
+    client.execute(_trade_dates_table_sql(replacement_table))
+    client.execute(
+        """insert into baostock_trade_dates_replacement
+        select
+            argMax(run_id, observed_at), max(observed_at), argMax(ingested_at, observed_at), calendar_date,
+            argMax(is_trading_day, observed_at), argMax(query_start_date, observed_at),
+            argMax(query_end_date, observed_at), argMax(raw_json, observed_at)
+        from baostock_trade_dates
+        group by calendar_date"""
+    )
+    client.execute("optimize table baostock_trade_dates_replacement final")
+    rows = client.execute(
+        "select count(), uniqExact(calendar_date) from baostock_trade_dates_replacement final"
+    )
+    if rows and rows[0][0] != rows[0][1]:
+        raise RuntimeError("trade-date migration produced duplicate calendar_date values")
+    client.execute(
+        "rename table baostock_trade_dates to "
+        f"{backup_table}, baostock_trade_dates_replacement to baostock_trade_dates"
+    )
+
+
+def _table_exists(client: Any, table: str) -> bool:
+    rows = client.execute(f"exists table {table}")
+    return bool(rows and rows[0][0])

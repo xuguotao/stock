@@ -181,6 +181,21 @@ Baostock 已接入 `stock_kline_daily` 的按需二次核验路径，不存在�
 
 核验记录存入 `mootdx_daily_gap_verifications`，按 `symbol + frequency + trade_date` 保留最新结论。日线质量页优先使用该证据：一个缺口区间仅在所有缺失日均为 `no_data` 时才显示“已知无数据”；存在 `error` 时保持“待核验”。
 
+## 交易日历运行口径
+
+`baostock_trade_dates` 是按 `calendar_date` 去重的权威日历，不是原始响应追加日志。同步请求会按自然年拆分；同一日期被再次请求时，以本次 `observed_at` 较新的源端结果替换旧值，并在任务结束后完成表合并。
+
+2026-08-05 的实测范围为 `1990-12-19` 至 `2026-12-31`：历史请求的首个返回日期为 `1990-12-19`，请求 `2027-01-01` 至 `2027-12-31` 时成功但无行。未来日期只能写入源端实际返回的日历，不能自行推算交易/非交易状态。
+
+首次迁移会将旧的追加表改名为 `baostock_trade_dates_backup_<timestamp>`，建立按日期替换的表，并用每个日期最新观察回填。迁移和回填完成后，用以下只读 SQL 验收：
+
+```sql
+select count(), uniqExact(calendar_date), min(calendar_date), max(calendar_date)
+from baostock_trade_dates;
+```
+
+验收要求 `count() = uniqExact(calendar_date)`；截至本次验证，日期范围应覆盖 `1990-12-19` 至 `2026-12-31`。
+
 ## SDK 内部但不纳入支持范围的接口
 
 安装包的内部模块还能找到停牌、ST、科创板、港股通、概念、地域、CPI、PPI、PMI 等函数，但这些函数没有从 `baostock` 根模块导出，版本兼容性没有得到当前 SDK 的公开 API 保证。项目第一版不应直接调用；确有需要时，应先封装兼容层并增加联网回归测试。

@@ -1,10 +1,10 @@
 """Manual Phase-1 Baostock metadata ingestion orchestration."""
 from __future__ import annotations
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import json
 from typing import Any
 from .client import BaostockClient
-from .clickhouse import BaostockIngestionRun, ensure_baostock_tables, insert_ingestion_run, insert_raw_rows
+from .clickhouse import BaostockIngestionRun, deduplicate_trade_dates, ensure_baostock_tables, insert_ingestion_run, insert_raw_rows
 from .trade_dates import collect_trade_dates
 from .stock_catalog import collect_stock_catalog
 from .stock_basic import collect_stock_basic
@@ -20,8 +20,12 @@ def run_baostock_metadata(*, task_key: str, params: dict[str, Any], run_id: str,
     try:
       with source.session() as session:
         if task_key == "baostock_trade_dates_sync":
-            values = collect_trade_dates(session, params["start_date"], params["end_date"])
-            insert_raw_rows(client, "baostock_trade_dates", ("run_id","observed_at","ingested_at","calendar_date","is_trading_day","query_start_date","query_end_date","raw_json"), [(run_id,now,now,_date(row["calendar_date"]),int(row["is_trading_day"] or 0),_date(row["query_start_date"]),_date(row["query_end_date"]),row["raw_json"]) for row in values])
+            values = []
+            for start_date, end_date in _calendar_year_ranges(params["start_date"], params["end_date"]):
+                batch = collect_trade_dates(session, start_date, end_date)
+                values.extend(batch)
+                insert_raw_rows(client, "baostock_trade_dates", ("run_id","observed_at","ingested_at","calendar_date","is_trading_day","query_start_date","query_end_date","raw_json"), [(run_id,now,now,_date(row["calendar_date"]),int(row["is_trading_day"] or 0),_date(row["query_start_date"]),_date(row["query_end_date"]),row["raw_json"]) for row in batch])
+            deduplicate_trade_dates(client)
             result = {"returned_rows": len(values), "written_rows": len(values), "failures": []}
         elif task_key == "baostock_stock_catalog_sync":
             values = collect_stock_catalog(session, params["as_of_date"])
@@ -50,3 +54,16 @@ def _catalog_symbols(client: Any, as_of_date: str) -> list[str]:
 
 def _date(value: str) -> date:
     return date.fromisoformat(value)
+
+
+def _calendar_year_ranges(start_date: str, end_date: str) -> list[tuple[str, str]]:
+    start, end = _date(start_date), _date(end_date)
+    if end < start:
+        raise ValueError("start_date and end_date are required and ordered")
+    ranges = []
+    current = start
+    while current <= end:
+        chunk_end = min(date(current.year, 12, 31), end)
+        ranges.append((current.isoformat(), chunk_end.isoformat()))
+        current = chunk_end + timedelta(days=1)
+    return ranges

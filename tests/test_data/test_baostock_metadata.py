@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from contextlib import contextmanager
 
 
 class Session:
@@ -31,3 +32,42 @@ def test_stock_basic_continues_after_individual_failure() -> None:
         return [{"code": kwargs["code"], "ipoDate": "", "outDate": "", "type": "1", "status": "1"}]
     rows, failures = collect_stock_basic(Session({"query_stock_basic": query}), symbols=["000001.SZ", "000002.SZ"])
     assert len(rows) == 1 and failures == [{"symbol": "000002.SZ", "error": "network"}]
+
+
+def test_trade_date_ingestion_chunks_by_year_and_materializes_deduplication() -> None:
+    from src.data.baostock.ingestion import run_baostock_metadata
+
+    queries = []
+
+    class Source:
+        @contextmanager
+        def session(self):
+            class TradeDateSession:
+                def query(self, name, **kwargs):
+                    queries.append((name, kwargs))
+                    return [{"calendar_date": kwargs["start_date"], "is_trading_day": "1"}]
+            yield TradeDateSession()
+
+    class Client:
+        def __init__(self): self.calls = []
+        def execute(self, sql, params=None):
+            self.calls.append((sql, params))
+            return []
+
+    client = Client()
+    result = run_baostock_metadata(
+        task_key="baostock_trade_dates_sync",
+        params={"start_date": "2025-12-31", "end_date": "2026-01-02"},
+        run_id="run-1",
+        client=client,
+        source=Source(),
+    )
+
+    assert queries == [
+        ("query_trade_dates", {"start_date": "2025-12-31", "end_date": "2025-12-31"}),
+        ("query_trade_dates", {"start_date": "2026-01-01", "end_date": "2026-01-02"}),
+    ]
+    calendar_inserts = [params for sql, params in client.calls if sql.startswith("insert into baostock_trade_dates ")]
+    assert [len(rows) for rows in calendar_inserts] == [1, 1]
+    assert result["returned_rows"] == result["written_rows"] == 2
+    assert any(sql == "optimize table baostock_trade_dates final" for sql, _ in client.calls)
