@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from scripts import build_research_adjustment_data
+from scripts.research import build_research_adjustment_data
 
 
 class _Store:

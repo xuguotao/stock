@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from scripts.diagnose_tail_factors_walkforward import (
+from scripts.tail.diagnose_tail_factors_walkforward import (
     walk_forward_folds,
     diagnose_fold,
     walk_forward_stability,
@@ -15,7 +15,7 @@ from scripts.diagnose_tail_factors_walkforward import (
     net_edge,
     run_walkforward,
 )
-from scripts.diagnose_tail_factors import compute_overnight_forward_return
+from scripts.tail.diagnose_tail_factors import compute_overnight_forward_return
 from src.strategy.factors.overnight_momentum import OvernightMomentumFactor
 
 
@@ -206,7 +206,7 @@ def test_main_writes_strict_valid_json(tmp_path, monkeypatch):
     bars = _fake_bars_long()
     out = tmp_path / "wf.json"
     # 桩 _load_bars 返回 fake bars，避免读 cache/网络
-    import scripts.diagnose_tail_factors_walkforward as mod
+    import scripts.tail.diagnose_tail_factors_walkforward as mod
     monkeypatch.setattr(mod, "_load_bars", lambda args: bars, raising=False)
     monkeypatch.setattr("sys.argv", ["x", "--offline-cache", "--out", str(out), "--train-days", "60", "--step-days", "20"])
     mod.main()

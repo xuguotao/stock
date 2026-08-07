@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from scripts.check_data_sources import run_source_checks
+from scripts.ops.check_data_sources import run_source_checks
 
 
 def test_run_source_checks_reports_source_statuses() -> None:

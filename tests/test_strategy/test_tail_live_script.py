@@ -4,7 +4,7 @@ from datetime import date
 
 import pandas as pd
 
-from scripts.run_tail_session_live import calculate_market_breadth_above_ma20, resolve_scan_symbols
+from scripts.tail.run_tail_session_live import calculate_market_breadth_above_ma20, resolve_scan_symbols
 from src.strategy.tail_session.live import prices_from_quotes
 
 

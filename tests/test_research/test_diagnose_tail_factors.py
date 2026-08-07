@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pandas as pd
 
-from scripts.diagnose_tail_factors import (
+from scripts.tail.diagnose_tail_factors import (
     _sanitize_for_json,
     compute_overnight_forward_return,
     run_diagnosis,
@@ -141,7 +141,7 @@ def test_sanitize_for_json_converts_nonfinite_floats_to_none():
 def test_main_writes_json_with_factor_results(tmp_path, monkeypatch):
     """main() loads bars via _load_bars and writes IC/quantile JSON to --out."""
     import json
-    import scripts.diagnose_tail_factors as mod
+    import scripts.tail.diagnose_tail_factors as mod
 
     monkeypatch.setattr(mod, "_load_bars", lambda args: _fake_bars_more())
     out = tmp_path / "factor_diagnosis.json"

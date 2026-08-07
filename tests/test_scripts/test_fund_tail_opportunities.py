@@ -43,7 +43,7 @@ def test_discover_fund_tail_opportunities_writes_chinese_report(tmp_path) -> Non
     result = subprocess.run(
         [
             sys.executable,
-            "scripts/discover_fund_tail_opportunities.py",
+            "scripts/fund/discover_fund_tail_opportunities.py",
             "--trade-date",
             "2026-06-22",
             "--advice-report",

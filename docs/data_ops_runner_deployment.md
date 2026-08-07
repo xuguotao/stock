@@ -115,17 +115,17 @@ python -m src.data_ops.runner --once --task-group maintenance
 本机开发环境可以使用：
 
 ```bash
-scripts/install_data_ops_launchd.sh install
-scripts/install_data_ops_launchd.sh status
-scripts/install_data_ops_launchd.sh uninstall
+scripts/ops/install_data_ops_launchd.sh install
+scripts/ops/install_data_ops_launchd.sh status
+scripts/ops/install_data_ops_launchd.sh uninstall
 ```
 
 交易时段推荐拆成三个 launchd 实例：
 
 ```bash
-TASK_GROUP=realtime DATA_OPS_RUNNER_ID=server-a-realtime scripts/install_data_ops_launchd.sh install
-TASK_GROUP=intraday DATA_OPS_RUNNER_ID=server-a-intraday scripts/install_data_ops_launchd.sh install
-TASK_GROUP=maintenance DATA_OPS_RUNNER_ID=server-a-maintenance scripts/install_data_ops_launchd.sh install
+TASK_GROUP=realtime DATA_OPS_RUNNER_ID=server-a-realtime scripts/ops/install_data_ops_launchd.sh install
+TASK_GROUP=intraday DATA_OPS_RUNNER_ID=server-a-intraday scripts/ops/install_data_ops_launchd.sh install
+TASK_GROUP=maintenance DATA_OPS_RUNNER_ID=server-a-maintenance scripts/ops/install_data_ops_launchd.sh install
 ```
 
 任务组职责：
@@ -144,7 +144,7 @@ TASK_GROUP=maintenance DATA_OPS_RUNNER_ID=server-a-maintenance scripts/install_d
 set -a
 source .env
 set +a
-scripts/install_data_ops_launchd.sh install
+scripts/ops/install_data_ops_launchd.sh install
 ```
 
 ## Linux systemd 示例

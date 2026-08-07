@@ -20,7 +20,7 @@ src/data/               数据源、缓存、研究数据集、bars repository
 src/strategy/           因子、评分选股、回测、尾盘扫描、报告
 src/research/           因子研究、组合优化、专项研究
 src/trading/            信号引擎、模拟账户、风控、调度
-scripts/                CLI 入口和定时任务入口
+scripts/                CLI 入口和定时任务入口（按用途分 data/research/tail/fund/ops 子目录）
 tests/                  pytest 测试
 data/                   本地缓存、运行时状态和研究数据
 reports/                回测、选股、TimesFM、监控等输出
@@ -164,13 +164,13 @@ bars + factors + weights
 
 主要入口：
 
-- `scripts/download_history.py`：下载历史数据到 cache。
-- `scripts/build_research_dataset.py`：构建 research parquet。
-- `scripts/build_liquid_research_dataset.py`：按流动性构建研究池。
-- `scripts/run_tail_session_backtest.py`：尾盘日频策略回测和历史选股报告。
-- `scripts/evaluate_tail_session_grid.py`：尾盘参数网格评估。
-- `scripts/run_tail_session_live.py`：尾盘 live 扫描和纸面交易。
-- `scripts/compute_timesfm_features.py`：TimesFM 预测因子实验。
+- `scripts/data/download_history.py`：下载历史数据到 cache。
+- `scripts/research/build_research_dataset.py`：构建 research parquet。
+- `scripts/research/build_liquid_research_dataset.py`：按流动性构建研究池。
+- `scripts/tail/run_tail_session_backtest.py`：尾盘日频策略回测和历史选股报告。
+- `scripts/tail/evaluate_tail_session_grid.py`：尾盘参数网格评估。
+- `scripts/tail/run_tail_session_live.py`：尾盘 live 扫描和纸面交易。
+- `scripts/research/compute_timesfm_features.py`：TimesFM 预测因子实验。
 
 当前优化原则：
 

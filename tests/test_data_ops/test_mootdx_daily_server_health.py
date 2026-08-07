@@ -287,7 +287,7 @@ def test_refresh_starts_ttl_after_probe_round_finishes(tmp_path: Path) -> None:
 
 def test_cli_help_is_read_only() -> None:
     completed = subprocess.run(
-        [sys.executable, "scripts/refresh_mootdx_daily_servers.py", "--help"],
+        [sys.executable, "scripts/data/refresh_mootdx_daily_servers.py", "--help"],
         check=False,
         capture_output=True,
         text=True,

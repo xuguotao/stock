@@ -90,7 +90,7 @@ def test_render_markdown_report_includes_monitor_sections() -> None:
 
 def test_monitor_script_can_be_invoked_from_project_root() -> None:
     result = subprocess.run(
-        [sys.executable, "scripts/monitor_zijin.py", "--help"],
+        [sys.executable, "scripts/ops/monitor_zijin.py", "--help"],
         check=False,
         capture_output=True,
         text=True,
@@ -101,7 +101,7 @@ def test_monitor_script_can_be_invoked_from_project_root() -> None:
 
 
 def test_load_commodity_bars_uses_akshare_futures_when_csv_is_missing(monkeypatch) -> None:
-    from scripts import monitor_zijin
+    from scripts.ops import monitor_zijin
 
     calls: list[str] = []
 

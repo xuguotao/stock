@@ -4,7 +4,7 @@ from datetime import date
 
 import pandas as pd
 
-from scripts.run_tail_session_backtest import (
+from scripts.tail.run_tail_session_backtest import (
     build_historical_selection_rows,
     load_bars_from_offline_cache,
     load_bars_from_research_dataset,

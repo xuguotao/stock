@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from scripts.compute_timesfm_features import compute_timesfm_features
+from scripts.research.compute_timesfm_features import compute_timesfm_features
 
 
 class ConstantForecaster:

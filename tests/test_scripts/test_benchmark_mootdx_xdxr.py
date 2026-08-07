@@ -5,7 +5,7 @@ import json
 import pandas as pd
 import pytest
 
-from scripts import benchmark_mootdx_xdxr
+from scripts.data import benchmark_mootdx_xdxr
 from src.data.models import StockInfo
 
 
