@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.fund.backtest_fund_tail_advice import FUNDS, PROXY_INDEXES
+from src.research.fund_tail_advice import FUNDS, PROXY_INDEXES
 
 
 COLUMNS = [

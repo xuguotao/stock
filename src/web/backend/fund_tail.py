@@ -11,9 +11,8 @@ from typing import Any, Callable
 import pandas as pd
 from pydantic import BaseModel, Field, field_validator
 
-from scripts.fund.backtest_fund_tail_advice import FUNDS, PROXY_INDEXES, download_inputs, proxy_info_for
-from scripts.fund.daily_fund_tail_advice import build_markdown_report
-from scripts.fund.discover_fund_tail_opportunities import discover_opportunities, refresh_candidate_advice
+from src.research.fund_tail_advice import FUNDS, PROXY_INDEXES, build_markdown_report, download_inputs, proxy_info_for
+from src.research.fund_tail_opportunities import discover_opportunities, refresh_candidate_advice
 from src.research.fund_tail_backtest import (
     classify_tail_signals,
     evaluate_forward_returns,
