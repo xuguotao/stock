@@ -23,6 +23,16 @@ BAOSTOCK_TASK_DEFINITIONS = (
     BaostockTaskDefinition("baostock_ingestion_audit", "Baostock 运行框架审计", "验证独立 runner 的请求与运行审计链路。"),
     BaostockTaskDefinition("baostock_trade_dates_sync", "Baostock 交易日历同步", "Phase 1 交易日历受控手工同步。", ("start_date", "end_date")),
     BaostockTaskDefinition("baostock_stock_catalog_sync", "Baostock 证券目录同步", "Phase 1 证券目录快照受控手工同步。", ("as_of_date",)),
+    BaostockTaskDefinition(
+        "baostock_stock_catalog_daily_sync",
+        "Baostock 每日证券目录同步",
+        "收盘后按 Baostock 交易日历补齐最新证券目录快照。",
+        max_runtime_seconds=900,
+        stale_after_seconds=300,
+        schedule_kind="daily_time",
+        schedule_config={"time": "17:30"},
+        enabled=True,
+    ),
     BaostockTaskDefinition("baostock_stock_basic_sync", "Baostock 证券基础信息同步", "Phase 1 证券基础信息受控手工同步。", ("symbols",)),
 )
 BAOSTOCK_TASK_BY_KEY = {item.task_key: item for item in BAOSTOCK_TASK_DEFINITIONS}

@@ -12,6 +12,11 @@ BAOSTOCK_INGESTION_RUN_COLUMNS = (
     "sdk_version", "returned_rows", "written_rows", "error_summary",
 )
 
+BAOSTOCK_STOCK_CATALOG_COLUMNS = (
+    "run_id", "observed_at", "ingested_at", "as_of_date", "symbol", "code", "name", "status",
+    "raw_json", "snapshot_version",
+)
+
 def _table_identifier(value: str) -> str:
     if not value or not value.replace("_", "").isalnum() or not value[0].isalpha():
         raise ValueError(f"unsafe ClickHouse table identifier: {value!r}")
@@ -29,6 +34,18 @@ def _trade_dates_table_sql(table: str, *, if_not_exists: bool = False) -> str:
     )
 
 
+def _stock_catalog_table_sql(table: str, *, if_not_exists: bool = False) -> str:
+    table = _table_identifier(table)
+    existence = " if not exists" if if_not_exists else ""
+    return (
+        f"create table{existence} {table} "
+        "(run_id String, observed_at DateTime, ingested_at DateTime, as_of_date Date, "
+        "symbol String, code String, name String, status String, raw_json String, snapshot_version UInt64) "
+        "engine = ReplacingMergeTree(snapshot_version) partition by toYYYYMM(as_of_date) "
+        "order by (as_of_date, symbol)"
+    )
+
+
 BAOSTOCK_TABLE_SQL = (
     """
     create table if not exists baostock_ingestion_runs (
@@ -38,8 +55,23 @@ BAOSTOCK_TABLE_SQL = (
     ) engine = MergeTree order by (task_key, started_at, run_id)
     """,
     _trade_dates_table_sql("baostock_trade_dates", if_not_exists=True),
-    """create table if not exists baostock_stock_catalog (run_id String, observed_at DateTime, ingested_at DateTime, as_of_date Date, symbol String, code String, name String, status String, raw_json String) engine = MergeTree partition by toYYYYMM(as_of_date) order by (as_of_date, symbol, observed_at, run_id)""",
+    _stock_catalog_table_sql("baostock_stock_catalog", if_not_exists=True),
     """create table if not exists baostock_stock_basic (run_id String, observed_at DateTime, ingested_at DateTime, symbol String, code String, ipo_date Nullable(Date), out_date Nullable(Date), type String, status String, raw_json String) engine = MergeTree partition by toYYYYMM(observed_at) order by (symbol, observed_at, run_id)""",
+)
+
+BAOSTOCK_CATALOG_BACKFILL_TABLE_SQL = (
+    """create table if not exists baostock_catalog_backfill_runs (
+        run_id String, start_date Date, end_date Date, snapshot_version UInt64,
+        status LowCardinality(String), started_at DateTime, finished_at Nullable(DateTime),
+        returned_rows UInt64, written_rows UInt64, error_summary String, params_json String,
+        run_version UInt64
+    ) engine = ReplacingMergeTree(run_version) order by run_id""",
+    """create table if not exists baostock_catalog_backfill_progress (
+        run_id String, as_of_date Date, status LowCardinality(String), attempt_count UInt16,
+        returned_rows UInt64, written_rows UInt64, error_summary String, snapshot_version UInt64, updated_at DateTime,
+        progress_version UInt64
+    ) engine = ReplacingMergeTree(progress_version) partition by toYYYYMM(as_of_date)
+    order by (run_id, as_of_date)""",
 )
 
 
@@ -65,8 +97,17 @@ def ensure_baostock_tables(client: Any) -> None:
         client.execute(sql)
 
 
+def ensure_baostock_catalog_backfill_tables(client: Any) -> None:
+    ensure_baostock_tables(client)
+    for sql in BAOSTOCK_CATALOG_BACKFILL_TABLE_SQL:
+        client.execute(sql)
+
+
 def assert_baostock_table_contract(client: Any, table: str) -> None:
-    expected = BAOSTOCK_INGESTION_RUN_COLUMNS if table == "baostock_ingestion_runs" else ()
+    expected = {
+        "baostock_ingestion_runs": BAOSTOCK_INGESTION_RUN_COLUMNS,
+        "baostock_stock_catalog": BAOSTOCK_STOCK_CATALOG_COLUMNS,
+    }.get(table, ())
     if not expected:
         raise ValueError(f"unknown Baostock table contract: {table}")
     rows = client.execute(
@@ -123,6 +164,34 @@ def migrate_trade_dates_to_deduplicated_table(client: Any, *, backup_table: str)
     client.execute(
         "rename table baostock_trade_dates to "
         f"{backup_table}, baostock_trade_dates_replacement to baostock_trade_dates"
+    )
+
+
+def migrate_stock_catalog_to_versioned_table(client: Any, *, backup_table: str) -> None:
+    """Safely replace the append-only catalog with latest-snapshot semantics."""
+    backup_table = _table_identifier(backup_table)
+    replacement_table = "baostock_stock_catalog_replacement"
+    for table in (backup_table, replacement_table):
+        if _table_exists(client, table):
+            raise RuntimeError(f"refusing to overwrite existing table: {table}")
+    client.execute(_stock_catalog_table_sql(replacement_table))
+    client.execute(
+        """insert into baostock_stock_catalog_replacement
+        select
+            argMax(run_id, observed_at), max(observed_at), argMax(ingested_at, observed_at), as_of_date,
+            symbol, argMax(code, observed_at), argMax(name, observed_at), argMax(status, observed_at),
+            argMax(raw_json, observed_at), toUInt64(toUnixTimestamp(max(observed_at)))
+        from baostock_stock_catalog
+        group by as_of_date, symbol"""
+    )
+    rows = client.execute(
+        "select count(), uniqExact(tuple(as_of_date, symbol)) from baostock_stock_catalog_replacement"
+    )
+    if rows and rows[0][0] != rows[0][1]:
+        raise RuntimeError("stock-catalog migration produced duplicate business keys")
+    client.execute(
+        "rename table baostock_stock_catalog to "
+        f"{backup_table}, baostock_stock_catalog_replacement to baostock_stock_catalog"
     )
 
 

@@ -196,6 +196,29 @@ from baostock_trade_dates;
 
 验收要求 `count() = uniqExact(calendar_date)`；截至本次验证，日期范围应覆盖 `1990-12-19` 至 `2026-12-31`。
 
+## 证券目录历史回填
+
+`scripts/backfill_baostock_stock_catalog.py` 是唯一允许的目录历史回填入口。它只接受手动执行，使用一次 SDK 登录处理一批交易日，并把每个交易日的结果写入独立检查点。默认重跑会跳过已存在的日期；`--refresh-existing` 重新查询指定范围，按 `snapshot_version` 使同一日期和标的仅保留最新行。首次运行前必须显式迁移原有追加表：
+
+```bash
+uv run python scripts/backfill_baostock_stock_catalog.py --migrate
+uv run python scripts/backfill_baostock_stock_catalog.py --start-date 2000-01-01 --dry-run
+uv run python scripts/backfill_baostock_stock_catalog.py --start-date 2000-01-01 --end-date 2026-08-05
+```
+
+中断或失败后，使用输出的 `run_id` 恢复：
+
+```bash
+uv run python scripts/backfill_baostock_stock_catalog.py --resume <run_id>
+```
+
+迁移会先把旧表重命名为带时间戳的备份表，且不会自行执行。回填后以如下只读 SQL 验收：
+
+```sql
+select count(), uniqExact(tuple(as_of_date, symbol))
+from baostock_stock_catalog final;
+```
+
 ## SDK 内部但不纳入支持范围的接口
 
 安装包的内部模块还能找到停牌、ST、科创板、港股通、概念、地域、CPI、PPI、PMI 等函数，但这些函数没有从 `baostock` 根模块导出，版本兼容性没有得到当前 SDK 的公开 API 保证。项目第一版不应直接调用；确有需要时，应先封装兼容层并增加联网回归测试。

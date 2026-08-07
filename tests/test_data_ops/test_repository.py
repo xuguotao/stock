@@ -83,9 +83,10 @@ def test_repository_ensures_tables_and_seeds_defaults() -> None:
         "mootdx_xdxr_sync",
         "stock_universe_profile_refresh",
         "baostock_ingestion_audit",
-        "baostock_trade_dates_sync",
-        "baostock_stock_catalog_sync",
-        "baostock_stock_basic_sync",
+            "baostock_trade_dates_sync",
+            "baostock_stock_catalog_sync",
+            "baostock_stock_catalog_daily_sync",
+            "baostock_stock_basic_sync",
         }
 
 

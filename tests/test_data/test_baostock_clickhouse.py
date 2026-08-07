@@ -55,3 +55,44 @@ def test_migrate_trade_dates_rebuilds_and_retains_a_backup() -> None:
     assert statements[4] == "optimize table baostock_trade_dates_replacement final"
     assert "uniqexact(calendar_date)" in statements[5]
     assert "rename table baostock_trade_dates to baostock_trade_dates_backup_20260805, baostock_trade_dates_replacement to baostock_trade_dates" == statements[6]
+
+
+def test_catalog_backfill_tables_are_versioned_and_have_explicit_contracts() -> None:
+    from src.data.baostock.clickhouse import (
+        BAOSTOCK_STOCK_CATALOG_COLUMNS,
+        assert_baostock_table_contract,
+        ensure_baostock_catalog_backfill_tables,
+    )
+
+    client = FakeClient(BAOSTOCK_STOCK_CATALOG_COLUMNS)
+    ensure_baostock_catalog_backfill_tables(client)
+    assert_baostock_table_contract(client, "baostock_stock_catalog")
+
+    statements = "\n".join(sql.lower() for sql, _ in client.calls)
+    assert "snapshot_version uint64" in statements
+    assert "replacingmergetree(snapshot_version)" in statements
+    assert "order by (as_of_date, symbol)" in statements
+    assert "create table if not exists baostock_catalog_backfill_runs" in statements
+    assert "create table if not exists baostock_catalog_backfill_progress" in statements
+
+
+def test_migrate_catalog_rebuilds_versioned_table_and_retains_backup() -> None:
+    from src.data.baostock.clickhouse import migrate_stock_catalog_to_versioned_table
+
+    client = FakeClient()
+    migrate_stock_catalog_to_versioned_table(client, backup_table="baostock_stock_catalog_backup_20260806")
+
+    statements = [sql.lower() for sql, _ in client.calls]
+    assert statements[:2] == [
+        "exists table baostock_stock_catalog_backup_20260806",
+        "exists table baostock_stock_catalog_replacement",
+    ]
+    assert "create table baostock_stock_catalog_replacement" in statements[2]
+    assert "replacingmergetree(snapshot_version)" in statements[2]
+    assert "insert into baostock_stock_catalog_replacement" in statements[3]
+    assert "argmax(raw_json, observed_at)" in statements[3]
+    assert "uniqexact(tuple(as_of_date, symbol))" in statements[4]
+    assert statements[5] == (
+        "rename table baostock_stock_catalog to baostock_stock_catalog_backup_20260806, "
+        "baostock_stock_catalog_replacement to baostock_stock_catalog"
+    )

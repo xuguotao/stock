@@ -249,7 +249,7 @@ def default_task_configs() -> list[DataOpsTaskConfig]:
                 task_key=definition.task_key,
                 enabled=definition.enabled,
                 schedule_kind=definition.schedule_kind,
-                schedule_config=definition.schedule_config,
+                schedule_config=definition.schedule_config or {},
                 max_runtime_seconds=definition.max_runtime_seconds,
                 stale_after_seconds=definition.stale_after_seconds,
             )
@@ -258,9 +258,9 @@ def default_task_configs() -> list[DataOpsTaskConfig]:
         *[
             DataOpsTaskConfig(
                 task_key=definition.task_key,
-                enabled=False,
-                schedule_kind="manual",
-                schedule_config={},
+                enabled=definition.enabled,
+                schedule_kind=definition.schedule_kind,
+                schedule_config=definition.schedule_config or {},
                 max_runtime_seconds=definition.max_runtime_seconds,
                 stale_after_seconds=definition.stale_after_seconds,
             )

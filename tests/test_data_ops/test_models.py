@@ -40,9 +40,10 @@ def test_default_task_configs_cover_first_runner_tasks() -> None:
         "mootdx_xdxr_sync",
         "stock_universe_profile_refresh",
         "baostock_ingestion_audit",
-        "baostock_trade_dates_sync",
-        "baostock_stock_catalog_sync",
-        "baostock_stock_basic_sync",
+            "baostock_trade_dates_sync",
+            "baostock_stock_catalog_sync",
+            "baostock_stock_catalog_daily_sync",
+            "baostock_stock_basic_sync",
     ]
     assert all(
         config.enabled

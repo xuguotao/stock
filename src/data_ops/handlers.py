@@ -41,6 +41,7 @@ def build_default_handlers(
     mootdx_daily_gap_review_writer: Callable[..., dict[str, Any]] | None = None,
     mootdx_daily_server_health_runner: Callable[[], tuple[int, dict[str, Any]]] | None = None,
     baostock_metadata_runner: Callable[..., dict[str, Any]] | None = None,
+    baostock_daily_catalog_runner: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, TaskHandler]:
     if stock_master_runner is None:
         from src.data.clickhouse_stock_master_sync import sync_clickhouse_stock_master
@@ -118,6 +119,9 @@ def build_default_handlers(
     if baostock_metadata_runner is None:
         from src.data.baostock.ingestion import run_baostock_metadata
         baostock_metadata_runner = run_baostock_metadata
+    if baostock_daily_catalog_runner is None:
+        from src.data.baostock.ingestion import run_baostock_daily_catalog_sync
+        baostock_daily_catalog_runner = run_baostock_daily_catalog_sync
 
     return {
         "stock_master_sync": lambda params: run_stock_master_sync(params, stock_master_runner),
@@ -166,8 +170,11 @@ def build_default_handlers(
         "stock_universe_profile_refresh": lambda params: run_stock_universe_profile_refresh(params, stock_universe_profile_runner),
         "research_adjustment_refresh": lambda _params: research_adjustment_refresh_runner(),
         "baostock_ingestion_audit": lambda params: run_baostock_framework_task("baostock_ingestion_audit", params),
+        "baostock_stock_catalog_daily_sync": lambda params: run_baostock_daily_catalog_task(
+            params, baostock_daily_catalog_runner
+        ),
         **{task_key: lambda params, task_key=task_key: run_baostock_metadata_task(task_key, params, baostock_metadata_runner)
-           for task_key in BAOSTOCK_TASK_BY_KEY if task_key != "baostock_ingestion_audit"},
+           for task_key in BAOSTOCK_TASK_BY_KEY if task_key not in {"baostock_ingestion_audit", "baostock_stock_catalog_daily_sync"}},
     }
 
 
@@ -185,6 +192,16 @@ def run_baostock_framework_task(task_key: str, params: dict[str, Any]) -> dict[s
 def run_baostock_metadata_task(task_key: str, params: dict[str, Any], runner: Callable[..., dict[str, Any]]) -> dict[str, Any]:
     request = {key: value for key, value in params.items() if key not in {"progress", "manual_trigger", "manual_request_id", "runner_run_id"}}
     return runner(task_key=task_key, params=validate_baostock_task_params(task_key, request), run_id=str(params["runner_run_id"]))
+
+
+def run_baostock_daily_catalog_task(params: dict[str, Any], runner: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+    request = {
+        key: value for key, value in params.items()
+        if key not in {"time", "progress", "manual_trigger", "manual_request_id", "runner_run_id"}
+    }
+    validate_baostock_task_params("baostock_stock_catalog_daily_sync", request)
+    progress = params.get("progress")
+    return runner(run_id=str(params["runner_run_id"]), progress=progress if callable(progress) else None)
 
 
 def run_mootdx_daily_server_health(

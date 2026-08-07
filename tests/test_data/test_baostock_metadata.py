@@ -71,3 +71,78 @@ def test_trade_date_ingestion_chunks_by_year_and_materializes_deduplication() ->
     assert [len(rows) for rows in calendar_inserts] == [1, 1]
     assert result["returned_rows"] == result["written_rows"] == 2
     assert any(sql == "optimize table baostock_trade_dates final" for sql, _ in client.calls)
+
+
+def test_catalog_ingestion_writes_a_snapshot_version() -> None:
+    from src.data.baostock.ingestion import run_baostock_metadata
+
+    class Source:
+        @contextmanager
+        def session(self):
+            yield Session({
+                "query_all_stock": [{"code": "sz.000001", "code_name": "平安银行", "tradeStatus": "1"}],
+            })
+
+    class Client:
+        def __init__(self): self.calls = []
+        def execute(self, sql, params=None):
+            self.calls.append((sql, params))
+            return []
+
+    client = Client()
+    run_baostock_metadata(
+        task_key="baostock_stock_catalog_sync",
+        params={"as_of_date": "2026-08-05"},
+        run_id="run-1",
+        client=client,
+        source=Source(),
+    )
+
+    catalog_insert = next(params for sql, params in client.calls if sql.startswith("insert into baostock_stock_catalog"))
+    assert "snapshot_version" in next(sql for sql, _ in client.calls if sql.startswith("insert into baostock_stock_catalog"))
+    assert catalog_insert[0][-1] > 0
+
+
+def test_daily_catalog_sync_resolves_latest_trade_date_and_skips_completed_snapshot() -> None:
+    from src.data.baostock.ingestion import run_baostock_daily_catalog_sync
+
+    class Source:
+        @contextmanager
+        def session(self):
+            yield Session({"query_all_stock": [{"code": "sz.000001", "code_name": "平安银行", "tradeStatus": "1"}]})
+
+    class Client:
+        def __init__(self): self.calls = []
+        def execute(self, sql, params=None):
+            self.calls.append((sql, params))
+            normalized = " ".join(sql.lower().split())
+            if "from system.columns" in normalized:
+                table = params["table"]
+                return [(name,) for name in ({
+                    "baostock_ingestion_runs": ("run_id", "task_key", "started_at", "finished_at", "status", "request_params_json", "sdk_version", "returned_rows", "written_rows", "error_summary"),
+                    "baostock_stock_catalog": ("run_id", "observed_at", "ingested_at", "as_of_date", "symbol", "code", "name", "status", "raw_json", "snapshot_version"),
+                }[table])]
+            if "from baostock_trade_dates final" in normalized:
+                return [(datetime(2026, 8, 5).date(),)]
+            return []
+
+    client = Client()
+    result = run_baostock_daily_catalog_sync(
+        run_id="run-daily", client=client, source=Source(), now=lambda: datetime(2026, 8, 5, 17, 30),
+    )
+
+    assert result == {"as_of_date": "2026-08-05", "status": "success", "returned_rows": 1, "written_rows": 1}
+    assert any(sql.startswith("insert into baostock_stock_catalog") for sql, _ in client.calls)
+
+    class CompletedClient(Client):
+        def execute(self, sql, params=None):
+            if "from baostock_ingestion_runs" in " ".join(sql.lower().split()):
+                return [(datetime(2026, 8, 5).date(),)]
+            return super().execute(sql, params)
+
+    completed = CompletedClient()
+    skipped = run_baostock_daily_catalog_sync(
+        run_id="run-daily-2", client=completed, source=Source(), now=lambda: datetime(2026, 8, 5, 17, 30),
+    )
+    assert skipped == {"as_of_date": "2026-08-05", "status": "skipped", "returned_rows": 0, "written_rows": 0}
+    assert not any(sql.startswith("insert into baostock_stock_catalog") for sql, _ in completed.calls)
