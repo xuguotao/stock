@@ -11,9 +11,8 @@ from typing import Any, Callable
 import pandas as pd
 from pydantic import BaseModel, Field, field_validator
 
-from scripts.backtest_fund_tail_advice import FUNDS, PROXY_INDEXES, download_inputs, proxy_info_for
-from scripts.daily_fund_tail_advice import build_markdown_report
-from scripts.discover_fund_tail_opportunities import discover_opportunities, refresh_candidate_advice
+from src.research.fund_tail_advice import FUNDS, PROXY_INDEXES, build_markdown_report, download_inputs, fetch_fund_name_rows, proxy_info_for
+from src.research.fund_tail_opportunities import discover_opportunities, refresh_candidate_advice
 from src.research.fund_tail_backtest import (
     classify_tail_signals,
     evaluate_forward_returns,
@@ -179,16 +178,14 @@ def lookup_fund_metadata(fund_code: str) -> dict[str, Any]:
             "fund_name": name,
             "fund_type": _watchlist_fund_type_from_name(name, fund_kind),
             "fund_kind": fund_kind,
-            "source": "akshare_fund_name_em",
+            "source": "eastmoney_fundcode_search",
         }
     raise KeyError(f"fund metadata not found for {code}")
 
 
 @lru_cache(maxsize=1)
 def _fund_name_rows() -> tuple[dict[str, Any], ...]:
-    import akshare as ak
-
-    frame = ak.fund_name_em()
+    frame = fetch_fund_name_rows()
     return tuple(frame.fillna("").to_dict(orient="records"))
 
 

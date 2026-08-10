@@ -1,6 +1,6 @@
 import pandas as pd
 
-from scripts.daily_fund_tail_advice import build_markdown_report
+from scripts.fund.daily_fund_tail_advice import build_markdown_report
 
 
 def test_build_markdown_report_summarizes_actions_in_chinese():

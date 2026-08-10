@@ -76,11 +76,17 @@ def test_repository_ensures_tables_and_seeds_defaults() -> None:
         "mootdx_daily_gap_verify",
         "mootdx_daily_gap_review",
         "research_adjustment_refresh",
+        "mootdx_daily_server_health",
         "mootdx_stock_catalog_sync",
         "mootdx_daily_kline_sync",
         "mootdx_daily_kline_reconcile",
         "mootdx_xdxr_sync",
         "stock_universe_profile_refresh",
+        "baostock_ingestion_audit",
+            "baostock_trade_dates_sync",
+            "baostock_stock_catalog_sync",
+            "baostock_stock_catalog_daily_sync",
+            "baostock_stock_basic_sync",
         }
 
 
@@ -235,6 +241,8 @@ def test_repository_adds_mootdx_connection_defaults_without_overwriting_schedule
         "rate_limit": 0.02,
         "timeout": 15,
         "bestip": False,
+        "server": "117.34.114.27:7709",
+        "daily_server_candidates": ["117.34.114.27:7709", "220.178.55.71:7709"],
     }
 
 

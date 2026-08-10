@@ -193,7 +193,7 @@ def sync_clickhouse_index_daily(
         password=password,
         database=database,
     )._client_instance()
-    index_fetcher = fetcher or _fetch_akshare_index_daily
+    index_fetcher = fetcher or _fetch_baostock_index_daily
     codes = [
         str(row[0])
         for row in clickhouse.execute("select distinct code from index_daily order by code")
@@ -240,10 +240,26 @@ def sync_clickhouse_index_daily(
     }
 
 
-def _fetch_akshare_index_daily(source_symbol: str) -> pd.DataFrame:
-    import akshare as ak
+def _fetch_baostock_index_daily(source_symbol: str) -> pd.DataFrame:
+    from src.data.baostock.client import BaostockClient
 
-    return ak.stock_zh_index_daily(symbol=source_symbol)
+    code = f"{source_symbol[:2]}.{source_symbol[2:]}"
+    with BaostockClient().session() as session:
+        rows = session.query(
+            "query_history_k_data_plus",
+            code=code,
+            fields="date,open,high,low,close,volume,amount",
+            start_date="1990-01-01",
+            end_date=date.today().isoformat(),
+            frequency="d",
+        )
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows)
+    df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.date
+    for column in ["open", "high", "low", "close", "volume", "amount"]:
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+    return df
 
 
 def _index_source_symbol(code: str) -> str:

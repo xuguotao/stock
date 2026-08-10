@@ -4,7 +4,7 @@ from pathlib import Path
 
 
 def test_restart_web_defaults_to_lan_access_and_keeps_api_proxy_configurable() -> None:
-    source = Path("scripts/restart_web.sh").read_text(encoding="utf-8")
+    source = Path("scripts/ops/restart_web.sh").read_text(encoding="utf-8")
 
     assert "source \"$ROOT_DIR/.env\"" in source
     assert 'HOST="${HOST:-0.0.0.0}"' in source

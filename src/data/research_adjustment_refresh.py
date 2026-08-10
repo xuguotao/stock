@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Callable
 
-from scripts.build_research_adjustment_data import build_research_adjustment_data
+from src.data.research_adjustment_build import build_research_adjustment_data
 from src.data.research_adjustment_store import ResearchAdjustmentStore
 
 def refresh_research_adjustments(*, client: Any, builder: Callable[..., dict[str, Any]] = build_research_adjustment_data) -> dict[str, Any]:

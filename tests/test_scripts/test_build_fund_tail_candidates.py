@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from scripts.build_fund_tail_candidates import build_candidate_rows
+from scripts.fund.build_fund_tail_candidates import build_candidate_rows
 
 
 def test_build_candidate_rows_maps_equity_funds_to_tail_proxies():

@@ -4,6 +4,7 @@ import json
 from datetime import date, datetime
 
 from src.data_ops.models import DataOpsTaskStatus
+from src.data_ops.mootdx_tasks import MOOTDX_TASK_DEFINITIONS
 from src.web.backend.mootdx_monitor import MootdxMonitorService
 
 
@@ -119,7 +120,7 @@ def test_mootdx_monitor_keeps_task_definitions_when_task_store_is_unavailable() 
 
     snapshot = MootdxMonitorService(repository=BrokenRepository(), client=FakeClickHouse()).snapshot()
 
-    assert [item["status"] for item in snapshot["tasks"]] == ["unavailable", "unavailable", "unavailable", "unavailable", "unavailable"]
+    assert [item["status"] for item in snapshot["tasks"]] == ["unavailable"] * len(MOOTDX_TASK_DEFINITIONS)
     assert snapshot["tasks"][0]["last_error"] == "OSError: ClickHouse unavailable"
     assert snapshot["health"]["daily"]["symbols"] == 4994
 

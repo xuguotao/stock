@@ -1,7 +1,7 @@
 """Tests for the repeatable research-adjustment acceptance report."""
 from __future__ import annotations
 
-from scripts.validate_research_adjustment_snapshot import render_report
+from scripts.research.validate_research_adjustment_snapshot import render_report
 
 
 def test_render_report_separates_automated_checks_from_external_verification() -> None:

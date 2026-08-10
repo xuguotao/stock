@@ -75,6 +75,7 @@ build/
 anaconda_projects/
 .worktrees/
 .runtime/
+runtime/
 logs/
 
 # Local brainstorming and editor runtime state

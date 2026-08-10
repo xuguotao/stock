@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import fcntl
 import json
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from .common import _now
+from src.data.daily_bar_baseline_store import ensure_daily_bar_baseline_tables
 
 
 _INGESTION_SEQUENCE_LOCK = Path("/tmp/mootdx_ingestion_sequence.lock")
@@ -41,6 +43,26 @@ def ensure_mootdx_tables(client: Any) -> None:
     _ensure_mootdx_xdxr_symbol_runs_columns(client)
     _ensure_mootdx_catalog_lifecycle_columns(client)
     client.execute(MOOTDX_DAILY_XDXR_EVENTS_VIEW_SQL)
+
+
+@dataclass(frozen=True)
+class HistoryBackfillTables:
+    runs: str = "mootdx_history_backfill_runs"
+    members: str = "mootdx_history_backfill_members"
+    progress: str = "mootdx_history_backfill_progress"
+    daily_history: str = "mootdx_stock_daily_history"
+
+    def names(self) -> tuple[str, str, str, str]:
+        return self.runs, self.members, self.progress, self.daily_history
+
+
+DEFAULT_HISTORY_BACKFILL_TABLES = HistoryBackfillTables()
+
+
+def ensure_mootdx_history_tables(client: Any, tables: HistoryBackfillTables = DEFAULT_HISTORY_BACKFILL_TABLES) -> None:
+    """Create storage used only by the manually-run maximum-history backfill."""
+    for sql in history_backfill_table_sql(tables):
+        client.execute(sql)
 
 
 def _insert_rows(client: Any, table: str, rows: list[tuple]) -> None:
@@ -330,6 +352,54 @@ def _write_run_row(
 
 
 insert_rows = _insert_rows
+
+
+MOOTDX_HISTORY_TABLE_SQL = [
+    """
+    create table if not exists mootdx_history_backfill_runs (
+        run_id String, status LowCardinality(String), started_at DateTime,
+        finished_at Nullable(DateTime), universe_captured_at DateTime,
+        include_beijing UInt8, include_st UInt8, universe_symbol_count UInt32,
+        universe_content_hash String, server_pool_json String, params_json String,
+        result_json String, error String, updated_at DateTime
+    ) engine = ReplacingMergeTree(updated_at) order by run_id
+    """,
+    """
+    create table if not exists mootdx_history_backfill_members (
+        run_id String, symbol String, market UInt8, code String, name String,
+        is_st UInt8, captured_at DateTime, raw_json String
+    ) engine = MergeTree order by (run_id, symbol)
+    """,
+    """
+    create table if not exists mootdx_history_backfill_progress (
+        run_id String, symbol String, status LowCardinality(String), next_start UInt32,
+        page_count UInt32, row_count UInt64, earliest_date Nullable(Date),
+        latest_date Nullable(Date), attempt_count UInt16, last_server String,
+        last_error String, updated_at DateTime
+    ) engine = ReplacingMergeTree(updated_at) order by (run_id, symbol)
+    """,
+    """
+    create table if not exists mootdx_stock_daily_history (
+        symbol String, trade_date Date, open Float64, high Float64, low Float64,
+        close Float64, volume UInt64, amount Float64, source LowCardinality(String),
+        backfill_run_id String, ingested_at DateTime, raw_json String
+    ) engine = ReplacingMergeTree(ingested_at)
+    partition by toYYYYMM(trade_date)
+    order by (symbol, trade_date)
+    """,
+]
+
+
+def history_backfill_table_sql(tables: HistoryBackfillTables = DEFAULT_HISTORY_BACKFILL_TABLES) -> list[str]:
+    """Render the four isolated history DDL objects for an explicit namespace."""
+    replacements = dict(zip(DEFAULT_HISTORY_BACKFILL_TABLES.names(), tables.names(), strict=True))
+    return [_replace_history_table_names(sql, replacements) for sql in MOOTDX_HISTORY_TABLE_SQL]
+
+
+def _replace_history_table_names(sql: str, replacements: dict[str, str]) -> str:
+    for source, target in replacements.items():
+        sql = sql.replace(source, target)
+    return sql
 
 
 MOOTDX_TABLE_SQL = [

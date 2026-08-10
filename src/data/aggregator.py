@@ -6,9 +6,9 @@ All data is cached locally after successful fetch.
 
 Usage:
     from src.data.aggregator import DataAggregator
-    from src.data.akshare_source import AKShareSource
+    from src.data.sina_source import SinaSource
 
-    agg = DataAggregator([AKShareSource()])
+    agg = DataAggregator([SinaSource()])
     df = agg.get_bars("000001.SZ", date(2024, 1, 1), date(2024, 12, 31))
 """
 
@@ -32,18 +32,14 @@ class DataAggregator:
 
     def __init__(self, sources: list[DataSourceBase] | None = None):
         if sources is None:
-            # SinaSource works reliably behind proxy; AKShare as fallback
+            # SinaSource works reliably behind proxy
             from src.data.sina_source import SinaSource
             sources = []
             from src.data.clickhouse_source import ClickHouseStockDataSource
             sources.append(ClickHouseStockDataSource.from_env() or ClickHouseStockDataSource())
             from src.data.tencent_source import TencentQuoteSource
             sources.append(TencentQuoteSource(rate_limit=0.2))
-            try:
-                from src.data.akshare_source import AKShareSource
-                sources.extend([SinaSource(rate_limit=0.2), AKShareSource(rate_limit=0.3)])
-            except ImportError:
-                sources.append(SinaSource(rate_limit=0.2))
+            sources.append(SinaSource(rate_limit=0.2))
 
         self.sources = sources
         self.cache = DataCache()

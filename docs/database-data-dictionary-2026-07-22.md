@@ -60,6 +60,10 @@
 
 用途：Mootdx 原始 K 线事实表，研究复权层的日线输入；可存日线及不同分钟频率。
 
+### 最大历史日线回填表
+
+`mootdx_history_backfill_runs` 记录一次手动最大历史回填及其冻结股票池摘要；`mootdx_history_backfill_members` 保存该 `run_id` 的当前全 A 股成员；`mootdx_history_backfill_progress` 保存每股分页断点和失败审计；`mootdx_stock_daily_history` 保存无 TTL 的原始最大历史日线，按月分区。下游只可读取关联 `succeeded` 回填运行的数据。
+
 字段：`datetime`（K 线时间）、`trade_date`（交易日）、`frequency`（频率，如 `daily`、`5m`）、`symbol`（证券代码）、`open/high/low/close`（开高低收）、`volume`（成交量）、`amount`（成交额）、`source`（数据源）、`ingested_at`（写入时间）、`raw_json`（原始响应）、`ingest_seq`（输入批次序号；`0` 为迁移/历史基线）。
 
 ### `mootdx_index_kline`（正式读取入口）

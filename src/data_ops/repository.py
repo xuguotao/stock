@@ -158,6 +158,12 @@ class ClickHouseDataOpsRepository:
         """Verify the live raw-table shape before a daily Mootdx task consumes work."""
         assert_mootdx_stock_kline_schema_contract(self.client)
 
+    def assert_baostock_write_contract(self) -> None:
+        """Reject a Baostock task before its future source handler can run."""
+        from src.data.baostock.clickhouse import assert_baostock_table_contract
+
+        assert_baostock_table_contract(self.client, "baostock_ingestion_runs")
+
     def seed_default_configs(self, *, now: datetime | None = None) -> None:
         existing = {config.task_key: config for config in self.list_task_configs()}
         for config in default_task_configs():

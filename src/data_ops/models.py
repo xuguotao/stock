@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from src.data_ops.mootdx_tasks import MOOTDX_TASK_DEFINITIONS
+from src.data_ops.baostock_tasks import BAOSTOCK_TASK_DEFINITIONS
 
 VALID_TASK_STATUSES = {"disabled", "idle", "queued", "running", "success", "failed", "stale", "skipped"}
 VALID_MANUAL_REQUEST_STATUSES = {"pending", "running", "success", "failed"}
@@ -248,11 +249,22 @@ def default_task_configs() -> list[DataOpsTaskConfig]:
                 task_key=definition.task_key,
                 enabled=definition.enabled,
                 schedule_kind=definition.schedule_kind,
-                schedule_config=definition.schedule_config,
+                schedule_config=definition.schedule_config or {},
                 max_runtime_seconds=definition.max_runtime_seconds,
                 stale_after_seconds=definition.stale_after_seconds,
             )
             for definition in MOOTDX_TASK_DEFINITIONS
+        ],
+        *[
+            DataOpsTaskConfig(
+                task_key=definition.task_key,
+                enabled=definition.enabled,
+                schedule_kind=definition.schedule_kind,
+                schedule_config=definition.schedule_config or {},
+                max_runtime_seconds=definition.max_runtime_seconds,
+                stale_after_seconds=definition.stale_after_seconds,
+            )
+            for definition in BAOSTOCK_TASK_DEFINITIONS
         ],
     ]
 

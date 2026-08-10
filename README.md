@@ -18,7 +18,7 @@ ClickHouse（股票主数据、日线、XDXR、复权研究层、任务审计）
 - `src/data_ops/`：独立数据任务 runner、任务配置、运行记录与心跳。
 - `src/research/`、`src/strategy/`：因子研究、回测、尾盘策略与报告。
 - `src/web/`、`frontend/`：FastAPI + Vue 控制台。
-- `scripts/`：经过测试的 CLI 入口与人工诊断工具；可复用逻辑应放在 `src/`。
+- `scripts/`：经过测试的 CLI 入口与人工诊断工具，按用途分 `data/`（同步回填）、`research/`（研究数据集）、`tail/`（尾盘策略）、`fund/`（基金尾盘）、`ops/`（运维管理）子目录；可复用逻辑应放在 `src/`。
 
 完整模块边界见 [架构说明](docs/ARCHITECTURE.md)。
 

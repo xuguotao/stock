@@ -1,6 +1,6 @@
 import pandas as pd
 
-from scripts.backtest_fund_tail_advice import (
+from src.research.fund_tail_advice import (
     FUNDS,
     PROXY_INDEXES,
     download_fund_nav,
@@ -87,7 +87,7 @@ def test_download_fund_nav_parses_eastmoney_js_without_akshare_js_runtime(monkey
 
         return Response()
 
-    import scripts.backtest_fund_tail_advice as advice
+    import src.research.fund_tail_advice as advice
 
     monkeypatch.setattr(advice.urllib.request, "urlopen", fake_urlopen)
 

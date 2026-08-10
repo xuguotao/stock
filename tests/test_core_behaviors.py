@@ -5,6 +5,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
+from config.settings import get_settings, reset_settings
 from src.core.types import Side
 from src.research.factor_analysis.neutralization import FactorNeutralizer
 from src.strategy.execution.broker import SimulatedBroker
@@ -107,3 +108,11 @@ def test_signal_engine_matches_date_against_timestamp_index() -> None:
     buys = [signal for signal in signals if signal.side == Side.BUY]
     assert len(buys) == 2
     assert all(0 <= signal.strength <= 1 for signal in buys)
+
+
+def test_data_settings_keep_cache_configuration_without_retired_source_primary() -> None:
+    reset_settings()
+    settings = get_settings()
+
+    assert settings.data.cache_dir
+    assert not hasattr(settings.data, "primary")

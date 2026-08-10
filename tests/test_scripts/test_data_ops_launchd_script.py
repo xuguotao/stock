@@ -4,7 +4,7 @@ from pathlib import Path
 
 
 def test_data_ops_launchd_script_documents_install_uninstall_status() -> None:
-    source = Path("scripts/install_data_ops_launchd.sh").read_text(encoding="utf-8")
+    source = Path("scripts/ops/install_data_ops_launchd.sh").read_text(encoding="utf-8")
 
     assert "python -m src.data_ops.runner" in source
     assert "install)" in source

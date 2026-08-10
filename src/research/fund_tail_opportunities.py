@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -248,3 +250,67 @@ def _pct(value: object) -> str:
         return f"{float(text) * 100:.2f}%"
     except (TypeError, ValueError):
         return "-"
+
+
+def refresh_candidate_advice(
+    *,
+    trade_date: str,
+    candidate_file: str | Path,
+    data_dir: str | Path,
+    advice_report: str | Path,
+    raw_advice_report: str | Path,
+    start_date: str,
+    end_date: str | None,
+) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    actual_end_date = end_date or trade_date.replace("-", "")
+    cmd = [
+        sys.executable,
+        str(repo_root / "scripts" / "fund" / "backtest_fund_tail_advice.py"),
+        "--download",
+        "--candidate-file",
+        str(candidate_file),
+        "--data-dir",
+        str(data_dir),
+        "--report",
+        str(advice_report),
+        "--raw-report",
+        str(raw_advice_report),
+        "--start-date",
+        start_date,
+        "--end-date",
+        actual_end_date,
+    ]
+    subprocess.run(cmd, cwd=repo_root, check=True)
+
+
+def discover_opportunities(
+    *,
+    trade_date: str,
+    advice_report: str | Path,
+    candidate_file: str | Path,
+    report: str | Path,
+    markdown: str | Path,
+    watchlist_codes: set[str] | None = None,
+) -> dict[str, object]:
+    advice = pd.read_csv(advice_report, dtype={"基金代码": str})
+    candidates = filter_eligible_candidates(load_candidates(candidate_file))
+    rows = build_opportunity_rows(advice, candidates, watchlist_codes=watchlist_codes or set())
+    output = pd.DataFrame(rows)
+
+    report_path = Path(report)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    output.to_csv(report_path, index=False)
+
+    markdown_text = build_opportunity_markdown(rows, trade_date=trade_date)
+    markdown_path = Path(markdown)
+    markdown_path.parent.mkdir(parents=True, exist_ok=True)
+    markdown_path.write_text(markdown_text, encoding="utf-8")
+
+    return {
+        "row_count": len(rows),
+        "rows": rows,
+        "markdown": markdown_text,
+        "report_path": str(report_path),
+        "markdown_path": str(markdown_path),
+    }

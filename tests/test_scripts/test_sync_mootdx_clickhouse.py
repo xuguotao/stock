@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from datetime import date
 
-from scripts import sync_mootdx_clickhouse
-from scripts.sync_mootdx_clickhouse import parse_args
+from scripts.data import sync_mootdx_clickhouse
+from scripts.data.sync_mootdx_clickhouse import parse_args
 
 
 def test_parse_args_supports_default_and_extended_tasks() -> None:
