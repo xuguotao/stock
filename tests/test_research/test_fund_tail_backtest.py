@@ -10,7 +10,6 @@ from src.research.fund_tail_backtest import (
     evaluate_latest_condition,
     normalize_akshare_cni_index,
     normalize_akshare_index,
-    normalize_akshare_nav,
     normalize_akshare_us_daily,
     to_chinese_report,
     select_proxy_series,
@@ -370,21 +369,6 @@ def test_assigns_wait_when_weak_below_trend_continues_for_two_days():
     assert decision["decision_grade"] == "C"
     assert decision["decision_action"] == "wait_for_stabilization"
     assert decision["decision_reason"] == "consecutive_weak_needs_confirmation"
-
-
-def test_normalizes_akshare_nav_columns():
-    raw = pd.DataFrame(
-        {
-            "净值日期": ["2026-01-01", "2026-01-02"],
-            "单位净值": [1.0, 1.01],
-            "日增长率": [0.0, 1.0],
-        }
-    )
-
-    result = normalize_akshare_nav(raw)
-
-    assert list(result.columns) == ["date", "close"]
-    assert result.iloc[-1]["close"] == 1.01
 
 
 def test_normalizes_akshare_index_columns():

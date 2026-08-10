@@ -31,12 +31,6 @@ def _prepare_series(df: pd.DataFrame) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
-def normalize_akshare_nav(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize AKShare open-fund NAV output to date/close columns."""
-    renamed = df.rename(columns={"净值日期": "date", "单位净值": "close"})
-    return _prepare_series(renamed)[["date", "close"]]
-
-
 def normalize_akshare_index(df: pd.DataFrame) -> pd.DataFrame:
     """Normalize AKShare A-share index output to date/close/volume columns."""
     renamed = df.rename(columns={"日期": "date", "收盘": "close", "成交量": "volume"})
