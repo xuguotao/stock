@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import time
-import types
 from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -548,41 +546,3 @@ def test_data_aggregator_get_intraday_bars_batch_uses_source_batch_method() -> N
     assert not result.empty
     assert source.batch_calls == [(["000001.SZ", "600519.SH"], date(2025, 6, 3), "5m")]
     assert source.single_calls == []
-
-
-def test_akshare_source_fetches_intraday_bars(monkeypatch) -> None:
-    from src.data.akshare_source import AKShareSource
-
-    fake_akshare = types.SimpleNamespace(
-        stock_zh_a_hist_min_em=lambda **kwargs: pd.DataFrame(
-            [
-                {
-                    "时间": "2026-06-12 14:30:00",
-                    "开盘": 10.0,
-                    "收盘": 10.2,
-                    "最高": 10.3,
-                    "最低": 9.9,
-                    "成交量": 1000,
-                    "成交额": 10200.0,
-                },
-                {
-                    "时间": "2026-06-11 14:30:00",
-                    "开盘": 9.8,
-                    "收盘": 9.9,
-                    "最高": 10.0,
-                    "最低": 9.7,
-                    "成交量": 900,
-                    "成交额": 9000.0,
-                },
-            ]
-        )
-    )
-    monkeypatch.setitem(sys.modules, "akshare", fake_akshare)
-    source = AKShareSource(rate_limit=0.0)
-
-    result = source.fetch_intraday_bars("000001.SZ", date(2026, 6, 12), "5m")
-
-    assert len(result) == 1
-    assert result.iloc[0]["symbol"] == "000001.SZ"
-    assert result.iloc[0]["time"] == pd.Timestamp("2026-06-12 14:30").time()
-    assert result.iloc[0]["close"] == 10.2

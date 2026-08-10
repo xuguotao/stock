@@ -9,7 +9,6 @@ from typing import Any, Callable, Iterable
 import pandas as pd
 
 from src.core.constants import format_symbol, is_st
-from src.data.akshare_source import AKShareSource
 from src.data.clickhouse_source import ClickHouseStockDataSource
 from src.data.intraday_fallback import FallbackIntradaySource
 from src.data.sina_source import SinaSource
@@ -308,7 +307,6 @@ def sync_clickhouse_minute5_history_window(
     if fallback_sources is None:
         fallback_sources = [
             TencentQuoteSource(rate_limit=0.0, intraday_workers=30),
-            AKShareSource(rate_limit=0.2),
         ] if source is None else []
     window_fetcher = getattr(data_source, "fetch_intraday_bars_window", None)
     if window_fetcher is None:
@@ -402,7 +400,6 @@ def _default_intraday_source(trade_date: date) -> FallbackIntradaySource:
         return FallbackIntradaySource([
             SinaSource(rate_limit=0.2, intraday_datalen=10000),
             TencentQuoteSource(rate_limit=0.0),
-            AKShareSource(rate_limit=0.2),
         ])
     return FallbackIntradaySource([
         TencentQuoteSource(rate_limit=0.0),

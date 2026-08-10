@@ -568,7 +568,7 @@ def test_sync_clickhouse_minute5_kline_reports_no_data() -> None:
     assert client.inserts == []
 
 
-def test_sync_clickhouse_minute5_kline_recent_intraday_skips_akshare_fallback() -> None:
+def test_sync_clickhouse_minute5_kline_recent_intraday_uses_tencent_first() -> None:
     client = FakeClickHouseClient()
     created_sources: list[str] = []
 
@@ -582,15 +582,9 @@ def test_sync_clickhouse_minute5_kline_recent_intraday_skips_akshare_fallback() 
             super().__init__()
             created_sources.append(f"sina:{rate_limit}:{intraday_datalen}")
 
-    class FakeAKShareSource(FakeSource):
-        def __init__(self, rate_limit: float) -> None:
-            super().__init__()
-            created_sources.append(f"akshare:{rate_limit}")
-
     with (
         patch.object(clickhouse_minute5_sync, "TencentQuoteSource", FakeTencentSource),
         patch.object(clickhouse_minute5_sync, "SinaSource", FakeSinaSource),
-        patch.object(clickhouse_minute5_sync, "AKShareSource", FakeAKShareSource),
         patch.object(clickhouse_minute5_sync, "date") as fake_date,
     ):
         fake_date.today.return_value = date(2026, 6, 17)
@@ -619,15 +613,9 @@ def test_sync_clickhouse_minute5_kline_prefers_sina_for_older_history() -> None:
             super().__init__()
             created_sources.append(f"sina:{rate_limit}:{intraday_datalen}")
 
-    class FakeAKShareSource(FakeSource):
-        def __init__(self, rate_limit: float) -> None:
-            super().__init__()
-            created_sources.append(f"akshare:{rate_limit}")
-
     with (
         patch.object(clickhouse_minute5_sync, "TencentQuoteSource", FakeTencentSource),
         patch.object(clickhouse_minute5_sync, "SinaSource", FakeSinaSource),
-        patch.object(clickhouse_minute5_sync, "AKShareSource", FakeAKShareSource),
         patch.object(clickhouse_minute5_sync, "date") as fake_date,
     ):
         fake_date.today.return_value = date(2026, 6, 17)
@@ -638,7 +626,7 @@ def test_sync_clickhouse_minute5_kline_prefers_sina_for_older_history() -> None:
             symbols=["000001.SZ"],
         )
 
-    assert created_sources == ["sina:0.2:10000", "tencent:0.0", "akshare:0.2"]
+    assert created_sources == ["sina:0.2:10000", "tencent:0.0"]
     assert result["success"] == 1
 
 

@@ -191,10 +191,7 @@ class SinaSource(DataSourceBase):
         return pd.DataFrame(rows).sort_values("date").reset_index(drop=True)
 
     def fetch_stock_list(self) -> list[StockInfo]:
-        """Fetch all A-share stock list.
-
-        Tries Sina first, falls back to AKShare.
-        """
+        """Fetch all A-share stock list from Sina."""
         self._wait_for_rate_limit()
 
         # Try Sina stock list
@@ -226,23 +223,7 @@ class SinaSource(DataSourceBase):
         except Exception:
             pass
 
-        # Fallback: try AKShare
-        logger.info("Falling back to AKShare for stock list")
-        try:
-            import akshare as ak
-            df = ak.stock_info_a_code_name()
-            stocks = []
-            for _, row in df.iterrows():
-                code = str(row["code"]).zfill(6)
-                stocks.append(StockInfo(
-                    symbol=format_symbol(code),
-                    code=code,
-                    name=str(row["name"]),
-                ))
-            return stocks
-        except Exception as e:
-            logger.warning(f"AKShare stock list also failed: {e}")
-            return []
+        return []
 
     def fetch_realtime_quotes(self, symbols: list[str]) -> pd.DataFrame:
         """Fetch real-time quotes."""
