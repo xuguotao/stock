@@ -36,13 +36,6 @@ class TimeFrame(str, Enum):
     MONTHLY = "1M"
 
 
-class DataSourceType(str, Enum):
-    """Available data sources."""
-    AKSHARE = "akshare"
-    TUSHARE = "tushare"
-    EASTMONEY = "eastmoney"
-
-
 class Sector(str, Enum):
     """Shenwan industry sectors (Level 1)."""
     AGRICULTURE = "农林牧渔"

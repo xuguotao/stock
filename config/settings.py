@@ -153,7 +153,6 @@ class CommissionConfig(BaseModel):
 # ── Data Source Config ─────────────────────────────────────────
 
 class DataSourceConfig(BaseModel):
-    primary: str = "akshare"
     cache_dir: Path = PROJECT_ROOT / "data" / "cache"
     cache_ttl_days: dict[str, int] = Field(default_factory=lambda: {
         "bars": 1,
