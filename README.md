@@ -48,9 +48,11 @@ npm run dev
 
 ## 文档入口
 
-- [今日项目清理计划](docs/plan-2026-07-22-project-cleanup.md)
-- [当前待办](docs/todo.md)
+- [系统架构](docs/ARCHITECTURE.md)
+- [数据运维 runner 部署](docs/data_ops_runner_deployment.md)
 - [数据库数据字典](docs/database-data-dictionary-2026-07-22.md)
+- [Baostock 数据字典](docs/baostock-data-dictionary.md)
+- [基金尾盘预测待办](docs/fund_tail_prediction_todo.md)
 - [Codex 协作规范](docs/codex-usage-playbook.md)
 - [全部文档索引](docs/README.md)
 
