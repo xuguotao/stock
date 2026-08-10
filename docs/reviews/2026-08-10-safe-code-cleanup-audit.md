@@ -14,6 +14,16 @@
 
 不建议在本轮删除旧 XDXR 同步模块、研究复权读取器或无文档脚本。它们虽存在静态零引用线索，但仍有兼容表、研究链路或仓库外人工调用的可能，未达到安全删除门槛。
 
+## 执行复核（2026-08-10）
+
+经审核后，已执行上述两个低风险批次：
+
+- 删除 `src/strategy/filters.py` 与 `tests/test_strategy/test_filters.py`；全仓不再存在这些模块或三个筛选器类的非审计引用。
+- 从 `pyproject.toml` 移除 `scipy`、`statsmodels`、`tqdm` 的直接声明，并以 `uv lock --offline` 刷新 `uv.lock`。`statsmodels` 与 `patsy` 已从锁文件移除；`scipy` 和 `tqdm` 仍由保留的 `cvxpy`、`mootdx`/`huggingface-hub` 传递依赖保留。
+- `uv lock --check` 成功；全量 Python 测试进程成功完成；`frontend` 的 `npm run build` 成功完成；`git diff --check` 通过。
+
+本次复查没有发现额外达到“建议删除”证据阈值的候选。旧 XDXR、研究复权读取器和人工 CLI 仍保留在“待确认”范围，未对数据库、部署或运行任务造成改动。
+
 ## 审计方法与边界
 
 - 基线：受跟踪 Python 文件 332 个、测试文件 149 个、前端源文件 38 个。
@@ -51,7 +61,7 @@
   - 测试：1,058 项可收集测试中没有引用；源码与脚本也没有导入。
   - 配置/文档：当前文档没有把三者作为运行前提。归档的历史计划提到 `scipy`，不构成当前支持证据。
 - 建议：从主依赖移除这三项，并使用项目现有的 uv 工作流刷新 `uv.lock`；不要同时调整仍有延迟导入使用点的 `matplotlib` 和 `cvxpy`。
-- 影响：数据库无；部署无；运行任务无。开发与部署环境的安装体积会下降。
+- 影响：数据库无；部署无；运行任务无。锁文件重算后，`statsmodels` 及其 `patsy` 依赖会移除；`scipy` 仍由 `cvxpy` 的求解器依赖，`tqdm` 仍由 `mootdx` 和 `huggingface-hub` 依赖，因此二者只是不再作为项目直接依赖，不会从安装集合消失。
 - 验证：在干净环境执行 `uv sync --all-extras`（或项目确认的等价安装命令）、`python -m pytest -q`、`git diff --check`。
 
 ## 待确认：不纳入本轮删除
