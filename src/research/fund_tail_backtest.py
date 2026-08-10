@@ -31,35 +31,6 @@ def _prepare_series(df: pd.DataFrame) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
-def normalize_akshare_index(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize AKShare A-share index output to date/close/volume columns."""
-    renamed = df.rename(columns={"日期": "date", "收盘": "close", "成交量": "volume"})
-    prepared = _prepare_series(renamed)
-    if "volume" in renamed.columns:
-        prepared["volume"] = pd.to_numeric(renamed.loc[prepared.index, "volume"], errors="coerce")
-        return prepared[["date", "close", "volume"]]
-    return prepared[["date", "close"]]
-
-
-def normalize_akshare_cni_index(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize AKShare CNI index output to date/close/volume columns."""
-    renamed = df.rename(columns={"日期": "date", "收盘价": "close", "成交量": "volume"})
-    prepared = _prepare_series(renamed)
-    if "volume" in renamed.columns:
-        prepared["volume"] = pd.to_numeric(renamed.loc[prepared.index, "volume"], errors="coerce")
-        return prepared[["date", "close", "volume"]]
-    return prepared[["date", "close"]]
-
-
-def normalize_akshare_us_daily(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize AKShare Sina US daily output to date/close/volume columns."""
-    prepared = _prepare_series(df)
-    if "volume" in df.columns:
-        prepared["volume"] = pd.to_numeric(df.loc[prepared.index, "volume"], errors="coerce")
-        return prepared[["date", "close", "volume"]]
-    return prepared[["date", "close"]]
-
-
 def select_proxy_series(*, nav: pd.DataFrame, proxy: pd.DataFrame | None) -> pd.DataFrame:
     """Use proxy data when available; otherwise fall back to NAV data."""
     if proxy is None or proxy.empty:

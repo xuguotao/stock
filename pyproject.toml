@@ -14,7 +14,6 @@ dependencies = [
     "matplotlib>=3.9",
     "pydantic>=2.0",
     "pydantic-settings>=2.0",
-    "akshare>=1.14",
     "pyyaml>=6.0",
     "python-dotenv>=1.0",
     "cvxpy>=1.5",

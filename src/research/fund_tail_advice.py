@@ -12,9 +12,6 @@ import pandas as pd
 
 from src.research.fund_tail_backtest import (
     append_latest_row,
-    normalize_akshare_cni_index,
-    normalize_akshare_index,
-    normalize_akshare_us_daily,
     select_proxy_series,
 )
 from src.research.fund_tail_opportunities import (
@@ -167,26 +164,109 @@ def read_csv(path: Path) -> pd.DataFrame:
 
 
 def download_proxy_index(provider: str, symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
-    import akshare as ak
-
-    if provider == "cni":
-        return normalize_akshare_cni_index(
-            ak.index_hist_cni(symbol=symbol, start_date=start_date, end_date=end_date)
-        )
-    if provider == "csindex":
-        return normalize_akshare_index(
-            ak.stock_zh_index_hist_csindex(
-                symbol=symbol,
-                start_date=start_date,
-                end_date=end_date,
-            )
-        )
+    if provider in {"cni", "csindex"}:
+        series = _download_a_index_baostock(symbol, start_date, end_date)
+        if not series.empty:
+            return series
+        return _download_a_index_sina(symbol, start_date, end_date)
     if provider == "us_sina":
-        proxy = normalize_akshare_us_daily(ak.stock_us_daily(symbol=symbol, adjust=""))
-        start = pd.to_datetime(start_date)
-        end = pd.to_datetime(end_date)
-        return proxy[(proxy["date"] >= start) & (proxy["date"] <= end)].reset_index(drop=True)
+        return _download_us_daily_sina(symbol, start_date, end_date)
     raise ValueError(f"unsupported proxy provider: {provider}")
+
+
+def _a_index_market(symbol: str) -> str:
+    return "sz" if symbol.startswith(("399", "980")) else "sh"
+
+
+def _download_a_index_baostock(symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
+    from src.data.baostock.client import BaostockClient
+
+    with BaostockClient().session() as session:
+        rows = session.query(
+            "query_history_k_data_plus",
+            code=f"{_a_index_market(symbol)}.{symbol}",
+            fields="date,close,volume",
+            start_date=start_date,
+            end_date=end_date,
+            frequency="d",
+        )
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows)
+    df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.date
+    df["close"] = pd.to_numeric(df["close"], errors="coerce")
+    df["volume"] = pd.to_numeric(df["volume"], errors="coerce")
+    return df.dropna(subset=["date"]).reset_index(drop=True)
+
+
+def _download_a_index_sina(symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
+    url = (
+        "https://quotes.sina.cn/cn/api/jsonp_v2.php/x/"
+        f"CN_MarketDataService.getKLineData?symbol={_a_index_market(symbol)}{symbol}"
+        "&scale=240&ma=no&datalen=1023"
+    )
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0", "Referer": "https://finance.sina.com.cn"},
+    )
+    text = urllib.request.urlopen(req, timeout=15).read().decode("utf-8")
+    rows = json.loads(text[text.index("(") + 1:text.rindex(")")])
+    start = pd.to_datetime(start_date).date()
+    end = pd.to_datetime(end_date).date()
+    records = []
+    for row in rows:
+        ts = pd.to_datetime(row.get("day"), errors="coerce")
+        if pd.isna(ts):
+            continue
+        day = ts.date()
+        if day < start or day > end:
+            continue
+        records.append({"date": day, "close": float(row["close"]), "volume": float(row["volume"])})
+    if not records:
+        return pd.DataFrame()
+    return pd.DataFrame(records).sort_values("date").reset_index(drop=True)
+
+
+def _download_us_daily_sina(symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
+    url = (
+        "https://stock.finance.sina.com.cn/usstock/api/jsonp_v2.php/x/"
+        f"US_MinKService.getDailyK?symbol={symbol}&___qn=3"
+    )
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0", "Referer": "https://finance.sina.com.cn"},
+    )
+    text = urllib.request.urlopen(req, timeout=15).read().decode("utf-8")
+    rows = json.loads(text[text.index("(") + 1:text.rindex(")")])
+    start = pd.to_datetime(start_date).date()
+    end = pd.to_datetime(end_date).date()
+    records = []
+    for row in rows:
+        ts = pd.to_datetime(row.get("d"), errors="coerce")
+        if pd.isna(ts):
+            continue
+        day = ts.date()
+        if day < start or day > end:
+            continue
+        records.append({"date": day, "close": float(row["c"]), "volume": float(row["v"])})
+    if not records:
+        return pd.DataFrame()
+    return pd.DataFrame(records).sort_values("date").reset_index(drop=True)
+
+
+_FUND_NAME_SEARCH_URL = "https://fund.eastmoney.com/js/fundcode_search.js"
+_FUND_NAME_COLUMNS = ["基金代码", "拼音缩写", "基金简称", "基金类型", "拼音全称"]
+
+
+def fetch_fund_name_rows() -> pd.DataFrame:
+    """Fetch fund metadata from Eastmoney fundcode_search.js (akshare's fund_name_em source)."""
+    req = urllib.request.Request(
+        _FUND_NAME_SEARCH_URL,
+        headers={"User-Agent": "Mozilla/5.0", "Referer": "https://fund.eastmoney.com"},
+    )
+    text = urllib.request.urlopen(req, timeout=15).read().decode("utf-8-sig")
+    rows = json.loads(text[text.index("["):text.rindex("]") + 1])
+    return pd.DataFrame(rows, columns=_FUND_NAME_COLUMNS)
 
 
 def download_fund_nav(code: str) -> pd.DataFrame:
@@ -253,8 +333,6 @@ def download_inputs(
     funds: dict[str, str] | None = None,
     proxy_indexes: dict[str, ProxySpec] | None = None,
 ) -> None:
-    import akshare as ak
-
     funds = funds or FUNDS
     proxy_indexes = proxy_indexes or PROXY_INDEXES
     data_dir.mkdir(parents=True, exist_ok=True)

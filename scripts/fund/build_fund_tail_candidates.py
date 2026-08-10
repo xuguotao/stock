@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Build a broad fund-tail candidate universe from AKShare fund metadata."""
+"""Build a broad fund-tail candidate universe from Eastmoney fund metadata."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.research.fund_tail_advice import FUNDS, PROXY_INDEXES
+from src.research.fund_tail_advice import FUNDS, PROXY_INDEXES, fetch_fund_name_rows
 
 
 COLUMNS = [
@@ -60,7 +60,7 @@ PROXY_RULES = [
 
 
 def build_candidate_rows(source: pd.DataFrame, *, limit: int = 240) -> list[dict[str, object]]:
-    """Create tail-strategy candidate rows from AKShare fund-name metadata."""
+    """Create tail-strategy candidate rows from Eastmoney fund-name metadata."""
     rows_by_code: dict[str, dict[str, object]] = {}
     for raw in source.fillna("").to_dict(orient="records"):
         code = str(raw.get("基金代码", "")).strip().zfill(6)
@@ -154,17 +154,15 @@ def _sort_key(row: dict[str, object]) -> tuple[int, int, str]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Build fund-tail candidate CSV from AKShare.")
+    parser = argparse.ArgumentParser(description="Build fund-tail candidate CSV from Eastmoney.")
     parser.add_argument("--output", default="config/fund_tail_candidates.csv")
     parser.add_argument("--limit", type=int, default=240)
     return parser.parse_args()
 
 
 def main() -> None:
-    import akshare as ak
-
     args = parse_args()
-    rows = build_candidate_rows(ak.fund_name_em(), limit=args.limit)
+    rows = build_candidate_rows(fetch_fund_name_rows(), limit=args.limit)
     output = ROOT / args.output
     output.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(rows, columns=COLUMNS).to_csv(output, index=False)

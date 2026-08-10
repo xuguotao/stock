@@ -8,9 +8,6 @@ from src.research.fund_tail_backtest import (
     evaluate_proxy_fit,
     evaluate_prediction_profile,
     evaluate_latest_condition,
-    normalize_akshare_cni_index,
-    normalize_akshare_index,
-    normalize_akshare_us_daily,
     to_chinese_report,
     select_proxy_series,
     evaluate_forward_returns,
@@ -371,52 +368,6 @@ def test_assigns_wait_when_weak_below_trend_continues_for_two_days():
     assert decision["decision_reason"] == "consecutive_weak_needs_confirmation"
 
 
-def test_normalizes_akshare_index_columns():
-    raw = pd.DataFrame(
-        {
-            "日期": ["2026-01-01", "2026-01-02"],
-            "收盘": [1000.0, 1002.0],
-            "成交量": [10, 20],
-        }
-    )
-
-    result = normalize_akshare_index(raw)
-
-    assert list(result.columns) == ["date", "close", "volume"]
-    assert result.iloc[-1]["close"] == 1002.0
-
-
-def test_normalizes_akshare_cni_index_columns():
-    raw = pd.DataFrame(
-        {
-            "日期": ["2026-01-01", "2026-01-02"],
-            "收盘价": [1000.0, 1002.0],
-            "成交量": [10, 20],
-        }
-    )
-
-    result = normalize_akshare_cni_index(raw)
-
-    assert list(result.columns) == ["date", "close", "volume"]
-    assert result.iloc[-1]["close"] == 1002.0
-
-
-def test_normalizes_akshare_us_daily_columns():
-    raw = pd.DataFrame(
-        {
-            "date": ["2026-01-01", "2026-01-02"],
-            "open": [100.0, 101.0],
-            "high": [102.0, 103.0],
-            "low": [99.0, 100.0],
-            "close": [101.0, 102.0],
-            "volume": [1000, 2000],
-        }
-    )
-
-    result = normalize_akshare_us_daily(raw)
-
-    assert list(result.columns) == ["date", "close", "volume"]
-    assert result.iloc[-1]["close"] == 102.0
 
 
 def test_selects_nav_as_proxy_when_index_proxy_missing():
