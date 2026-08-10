@@ -164,7 +164,6 @@ bars + factors + weights
 
 主要入口：
 
-- `scripts/data/download_history.py`：下载历史数据到 cache。
 - `scripts/research/build_research_dataset.py`：构建 research parquet。
 - `scripts/research/build_liquid_research_dataset.py`：按流动性构建研究池。
 - `scripts/tail/run_tail_session_backtest.py`：尾盘日频策略回测和历史选股报告。
