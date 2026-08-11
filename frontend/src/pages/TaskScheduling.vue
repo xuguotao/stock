@@ -9,11 +9,10 @@
     </div>
 
     <div class="summary-grid">
-      <div class="summary-card danger"><span>失败 / 超时告警</span><strong>{{ alerts.length }}</strong></div>
-      <div class="summary-card primary"><span>运行中</span><strong>{{ runningTasks.length }}</strong></div>
-      <div class="summary-card"><span>在线 Runner</span><strong>{{ runnerStatusLabel }}</strong></div>
-      <div class="summary-card"><span>今日成功/失败</span><strong>{{ todaySuccessCount }} / {{ todayFailedCount }}</strong></div>
-      <div class="summary-card"><span>下一次关键执行</span><strong class="summary-time">{{ nextRunLabel }}</strong></div>
+      <div class="summary-card danger"><span>待处置告警</span><strong>{{ alerts.length }}</strong></div>
+      <div class="summary-card primary"><span>运行中 / 排队中</span><strong>{{ runningTasks.length }} / {{ queuedTasks.length }}</strong></div>
+      <div class="summary-card"><span>活跃 Runner</span><strong>{{ runnerStatusLabel }}</strong></div>
+      <div class="summary-card"><span>今日任务健康</span><strong>{{ todaySuccessCount }} / {{ todayFailedCount }}</strong></div>
     </div>
 
     <div class="panel">
@@ -87,6 +86,7 @@ let taskRefreshTimer: number | null = null
 
 const alerts = computed(() => tasks.value.filter((task) => ['failed', 'stale'].includes(task.status)))
 const runningTasks = computed(() => tasks.value.filter((task) => task.status === 'running'))
+const queuedTasks = computed(() => tasks.value.filter((task) => task.status === 'queued'))
 const knownRunnerIds = computed(() => [...new Set(tasks.value.map((task) => task.runner_id).filter((runnerId): runnerId is string => Boolean(runnerId)))])
 const onlineRunnerCount = computed(() => knownRunnerIds.value.filter((runnerId) => tasks.value.some((task) => task.runner_id === runnerId && isRunnerOnline(task.heartbeat_at))).length)
 const runnerStatusLabel = computed(() => `${onlineRunnerCount.value} / ${knownRunnerIds.value.length}`)
@@ -102,7 +102,6 @@ const filteredTasks = computed(() => tasks.value.filter((task) => {
 }))
 const todaySuccessCount = computed(() => countToday('success'))
 const todayFailedCount = computed(() => countToday('failed'))
-const nextRunLabel = computed(() => [...tasks.value].filter((task) => task.next_run_at).sort((a, b) => String(a.next_run_at).localeCompare(String(b.next_run_at)))[0]?.next_run_at ?? '-')
 
 function uniqueBy<T>(items: T[], key: (item: T) => string): T[] { return [...new Map(items.map((item) => [key(item), item])).values()] }
 function countToday(status: string) { const today = new Date().toLocaleDateString('en-CA'); return tasks.value.filter((task) => task.status === status && (task.last_finished_at ?? '').startsWith(today)).length }
@@ -145,7 +144,7 @@ onBeforeUnmount(() => { if (taskRefreshTimer !== null) window.clearInterval(task
 </script>
 
 <style scoped>
-.summary-grid { display: grid; gap: 12px; grid-template-columns: repeat(5, minmax(0, 1fr)); margin-bottom: 16px; }
+.summary-grid { display: grid; gap: 12px; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 16px; }
 .summary-card { background: var(--el-bg-color); border: 1px solid var(--el-border-color); border-radius: 8px; display: grid; gap: 8px; padding: 16px; }
 .summary-card span, small { color: var(--el-text-color-secondary); font-size: 12px; }.summary-card strong { color: var(--el-text-color-primary); font-size: 24px; }.summary-card.danger strong { color: var(--el-color-danger); }.summary-card.primary strong { color: var(--el-color-primary); }.summary-card .summary-time { font-size: 16px; }
 .filters { flex-wrap: wrap; margin-bottom: 14px; }.tag-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }.block { display: block; margin-top: 4px; }.mono-text { font-family: var(--el-font-family-mono); }.drawer-section { margin-top: 22px; }.drawer-section h3 { font-size: 15px; margin: 0 0 12px; }.config-row { align-items: center; display: flex; justify-content: space-between; margin: 12px 0; }
