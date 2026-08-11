@@ -56,6 +56,7 @@ def _daily_kline_rows(
     backfill_offset: int = 800,
     start_date: date | None = None,
     end_date: date | None = None,
+    reconciliation: bool = False,
 ) -> list[tuple]:
     if mode not in {"incremental", "backfill"}:
         raise ValueError(f"unknown daily kline mode: {mode}")
@@ -177,6 +178,7 @@ def _daily_kline_rows(
         logical_covered_count = loaded_symbol_count + known_no_data_count
         daily_diagnostics = {
             "mode": mode,
+            "reconciliation_mode": reconciliation,
             "target_symbols": len(symbols),
             "requested_symbols": requested_count,
             "inserted_rows": len(rows),
@@ -219,6 +221,12 @@ def _daily_kline_audit(diagnostics: dict[str, Any]) -> dict[str, Any]:
     if diagnostics["target_symbols"] == 0:
         return {"status": "healthy", "reasons": []}
     reasons = []
+    if diagnostics.get("reconciliation_mode"):
+        if diagnostics["failed_symbols_count"]:
+            return {"status": "failed", "reasons": ["symbol_fetch_failed"]}
+        if diagnostics["dropped_rows"]:
+            return {"status": "failed", "reasons": ["invalid_rows_dropped"]}
+        return {"status": "healthy", "reasons": []}
     if diagnostics["coverage_rate"] < 0.995:
         reasons.append("coverage_below_target")
     if diagnostics["failed_symbols_count"]:

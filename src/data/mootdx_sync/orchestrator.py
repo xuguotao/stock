@@ -167,6 +167,7 @@ def sync_mootdx_offline_data(
                 daily_offset=daily_offset,
                 start_date=start_date,
                 end_date=end_date,
+                reconciliation=daily_reconcile,
             )
             for table, rows in rows_by_table.items():
                 if not rows:
@@ -261,6 +262,7 @@ def _run_task(
     daily_offset: int = 800,
     start_date: date | None = None,
     end_date: date | None = None,
+    reconciliation: bool = False,
 ) -> dict[str, list[tuple]]:
     if task == "stock_catalog":
         rows, catalog_diagnostics, event_rows = _catalog_helpers._stock_catalog_rows(source, catalog_symbols, client, run_id=run_id)
@@ -285,6 +287,7 @@ def _run_task(
                 backfill_offset=daily_offset,
                 start_date=start_date,
                 end_date=end_date,
+                reconciliation=reconciliation,
             )
         }
     if task == "stock_kline_intraday":
