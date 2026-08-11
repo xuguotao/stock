@@ -65,6 +65,8 @@ def test_task_scheduling_page_refreshes_safely_and_keeps_drawer_requests_current
     assert "selectedTask.value = response.items.find((task) => task.task_key === selectedTaskKey) ?? selectedTask.value" in source
     assert "grid-template-columns: repeat(5, minmax(0, 1fr));" in source
     assert "@media (max-width: 900px) { .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }" in source
+    assert "max_runtime_seconds: selectedTask.value.max_runtime_seconds" in source
+    assert "stale_after_seconds: selectedTask.value.stale_after_seconds" in source
 
 
 def test_task_scheduling_documentation_records_operational_contract() -> None:
