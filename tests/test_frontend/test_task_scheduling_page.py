@@ -19,14 +19,26 @@ def test_task_scheduling_page_is_alert_first_and_filters_by_source_and_type() ->
     assert "label: '任务调度'" in router
 
 
+def test_task_scheduling_summary_uses_only_currently_meaningful_metrics() -> None:
+    source = Path("frontend/src/pages/TaskScheduling.vue").read_text(encoding="utf-8")
+    documentation = Path("docs/task-scheduling-management.md").read_text(encoding="utf-8")
+
+    for label in ["待处置告警", "运行中 / 排队中", "活跃 Runner", "今日任务健康"]:
+        assert label in source
+    assert "下一次关键执行" not in source
+    assert "queuedTasks" in source
+    assert "在线/已观测" in documentation
+    assert "不是执行次数" in documentation
+
+
 def test_task_scheduling_page_exposes_operational_task_controls_in_drawer() -> None:
     source = Path("frontend/src/pages/TaskScheduling.vue").read_text(encoding="utf-8")
     client = Path("frontend/src/api/client.ts").read_text(encoding="utf-8")
 
     for text in [
         "运行中",
-        "今日成功/失败",
-        "下一次关键执行",
+        "排队中",
+        "今日任务健康",
         "任务详情",
         "影响范围",
         "最近执行记录",
@@ -71,12 +83,12 @@ def test_task_scheduling_page_refreshes_safely_and_keeps_drawer_requests_current
     assert '@change="saveEnabled"' in source
     assert "const taskKey = task.task_key" in source
     assert "selectedTask.value?.task_key === taskKey" in source
-    assert "在线 Runner" in source
+    assert "活跃 Runner" in source
     assert "onlineRunnerCount" in source
     assert "runnerStatusLabel" in source
     assert "Object.assign(current, incoming)" in source
     assert "tasks.value.push(incoming)" in source
-    assert "grid-template-columns: repeat(5, minmax(0, 1fr));" in source
+    assert "grid-template-columns: repeat(4, minmax(0, 1fr));" in source
     assert "@media (max-width: 900px) { .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }" in source
     assert "max_runtime_seconds: selectedTask.value.max_runtime_seconds" in source
     assert "stale_after_seconds: selectedTask.value.stale_after_seconds" in source
