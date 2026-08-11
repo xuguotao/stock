@@ -154,6 +154,13 @@ def test_data_ops_tasks_api_lists_persisted_task_status(tmp_path) -> None:
     assert payload["items"][0]["progress_message"] == "写入质量快照"
     assert payload["items"][0]["max_runtime_seconds"] == 1800
     assert payload["items"][0]["stale_after_seconds"] == 300
+    assert payload["items"][0]["label"] == "数据质量快照"
+    assert payload["items"][0]["source"] == {"key": "internal", "name": "内部计算"}
+    assert payload["items"][0]["primary_data_type"] == "质量审计"
+    assert payload["items"][0]["data_types"] == ["质量审计"]
+    assert payload["items"][0]["operation_kind"] == "校验"
+    assert payload["items"][0]["description"] == "生成数据质量快照。"
+    assert payload["items"][0]["impact_scope"] == "数据健康监控"
 
 
 def test_data_ops_tasks_api_updates_config(tmp_path) -> None:
