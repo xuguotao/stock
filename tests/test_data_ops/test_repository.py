@@ -307,6 +307,104 @@ def test_repository_records_run_and_heartbeat() -> None:
     assert client.heartbeats[("runner-a", "quality_snapshot")]["message"] == "working"
 
 
+def test_repository_lists_task_runs_newest_first_with_decoded_audit_fields() -> None:
+    client = FakeClickHouseClient()
+    repo = ClickHouseDataOpsRepository(client=client)
+    earlier_run_id = repo.start_run(
+        "quality_snapshot", "runner-a", manual_request_id="request-earlier",
+        request_params={"scope": "daily"}, now=datetime(2026, 7, 22, 10, 0),
+    )
+    repo.finish_run(earlier_run_id, "success", {"rows": 3}, "", now=datetime(2026, 7, 22, 10, 1))
+    later_run_id = repo.start_run(
+        "quality_snapshot", "runner-b", manual_request_id="request-later",
+        request_params={"scope": "retry"}, now=datetime(2026, 7, 22, 11, 0),
+    )
+
+    runs = repo.list_task_runs("quality_snapshot", limit=1)
+
+    assert runs == [{
+        "run_id": later_run_id, "task_key": "quality_snapshot", "status": "running",
+        "started_at": datetime(2026, 7, 22, 11, 0), "finished_at": None,
+        "duration_seconds": 0.0, "result": {}, "error": "",
+        "manual_request_id": "request-later", "request_params": {"scope": "retry"},
+    }]
+
+
+def test_repository_lists_task_runs_from_clickhouse_in_started_order() -> None:
+    class RunHistoryClient:
+        def __init__(self) -> None:
+            self.commands: list[str] = []
+            self.params = None
+
+        def execute(self, query: str, params=None):
+            self.commands.append(" ".join(query.split()))
+            self.params = params
+            return [
+                ("run-2", "quality_snapshot", "failed", datetime(2026, 7, 22, 11, 0),
+                 datetime(2026, 7, 22, 11, 2), 120.0, '{"rows":2}', "timeout", "request-2", '{"scope":"retry"}'),
+            ]
+
+    client = RunHistoryClient()
+
+    runs = ClickHouseDataOpsRepository(client=client).list_task_runs("quality_snapshot", limit=20)
+
+    assert runs[0]["run_id"] == "run-2"
+    assert runs[0]["result"] == {"rows": 2}
+    assert runs[0]["request_params"] == {"scope": "retry"}
+    assert client.params == {"task_key": "quality_snapshot", "limit": 20}
+    assert any("order by started_at desc" in command and "limit %(limit)s" in command for command in client.commands)
+
+
+def test_repository_lists_distinct_clickhouse_runs_preferring_terminal_append_row() -> None:
+    running = (
+        "run-2", "quality_snapshot", "running", datetime(2026, 7, 22, 11, 0),
+        None, 0.0, "{}", "", "request-2", '{"scope":"retry"}',
+    )
+    finished = (
+        "run-2", "quality_snapshot", "success", datetime(2026, 7, 22, 11, 0),
+        datetime(2026, 7, 22, 11, 2), 120.0, '{"rows":2}', "", "request-2", '{"scope":"retry"}',
+    )
+    newer = (
+        "run-3", "quality_snapshot", "running", datetime(2026, 7, 22, 12, 0),
+        None, 0.0, "{}", "", None, "{}",
+    )
+
+    class AppendOnlyRunHistoryClient:
+        def __init__(self) -> None:
+            self.commands: list[str] = []
+            self.params: dict | None = None
+            self.source_rows = [running, finished, newer]
+
+        def execute(self, query: str, params=None):
+            command = " ".join(query.split())
+            self.commands.append(command)
+            self.params = params
+            assert "argMax" in command
+            assert "group by run_id" in command
+            assert "tuple(isNotNull(finished_at),finished_at)" in "".join(command.split())
+            task_rows = [row for row in self.source_rows if row[1] == params["task_key"]]
+            latest_by_run_id = {}
+            for row in task_rows:
+                completion_rank = (row[4] is not None, row[4] or datetime.min)
+                if row[0] not in latest_by_run_id or completion_rank > latest_by_run_id[row[0]][0]:
+                    latest_by_run_id[row[0]] = (completion_rank, row)
+            return sorted(
+                (row for _rank, row in latest_by_run_id.values()), key=lambda row: row[3], reverse=True,
+            )[:params["limit"]]
+
+    client = AppendOnlyRunHistoryClient()
+
+    runs = ClickHouseDataOpsRepository(client=client).list_task_runs("quality_snapshot", limit=2)
+
+    assert len(runs) == 2
+    assert [run["run_id"] for run in runs] == ["run-3", "run-2"]
+    assert runs[0]["status"] == "running"
+    assert runs[0]["finished_at"] is None
+    assert runs[1]["status"] == "success"
+    assert client.params == {"task_key": "quality_snapshot", "limit": 2}
+    assert any("argMax" in command and "group by run_id" in command for command in client.commands)
+
+
 def test_repository_latest_run_query_prefers_completed_append_row() -> None:
     class QueryOnlyClient:
         def __init__(self) -> None:

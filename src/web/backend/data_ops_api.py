@@ -237,6 +237,16 @@ def data_ops_manual_request_lifecycle_item(lifecycle: dict[str, Any]) -> dict[st
     }
 
 
+def data_ops_run_item(run: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "run_id": run["run_id"], "task_key": run["task_key"], "status": run["status"],
+        "started_at": iso_or_none(run["started_at"]), "finished_at": iso_or_none(run.get("finished_at")),
+        "duration_seconds": run.get("duration_seconds", 0.0), "result": run.get("result") or {},
+        "error": run.get("error") or "", "manual_request_id": run.get("manual_request_id"),
+        "request_params": run.get("request_params") or {},
+    }
+
+
 def parse_optional_iso_date(value: str | None, *, parameter: str) -> date | None:
     if value is None:
         return None

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from src.data_ops.models import DataOpsTaskConfig
 from src.web.backend.data_ops_api import (
     DailyMaintenanceRequest, DataOpsManualRunRequest, DataOpsTaskConfigRequest,
     Minute5MonitorRequest, QuoteSnapshotMonitorRequest, SyncMinute5Request,
-    data_ops_manual_request_lifecycle_item, data_ops_status_item, deprecated_data_ops_endpoint,
+    data_ops_manual_request_lifecycle_item, data_ops_run_item, data_ops_status_item, deprecated_data_ops_endpoint,
     request_data_ops_manual_run, validated_manual_override,
 )
 
@@ -59,6 +59,14 @@ def get_data_ops_tasks(request: Request) -> dict:
     repository.ensure_tables()
     repository.seed_default_configs()
     return {"items": [data_ops_status_item(status) for status in repository.list_task_statuses()]}
+
+
+@router.get("/api/data/ops-tasks/{task_key}/runs")
+def get_data_ops_task_runs(task_key: str, request: Request, limit: int = Query(default=20, ge=1, le=100)) -> dict:
+    repository = request.app.state.data_ops_repository
+    if task_key not in {config.task_key for config in repository.list_task_configs()}:
+        raise HTTPException(status_code=404, detail="Data ops task not found")
+    return {"items": [data_ops_run_item(run) for run in repository.list_task_runs(task_key, limit=limit)]}
 
 
 @router.put("/api/data/ops-tasks/{task_key}/config")

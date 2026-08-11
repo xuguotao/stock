@@ -767,6 +767,42 @@ class ClickHouseDataOpsRepository:
             )
         return statuses
 
+    def list_task_runs(self, task_key: str, *, limit: int) -> list[dict[str, Any]]:
+        """Return the most recently started runs for one configured task."""
+        if hasattr(self.client, "runs"):
+            rows = [row for row in self.client.runs.values() if row["task_key"] == task_key]
+            rows.sort(key=lambda row: row["started_at"], reverse=True)
+            return [_run_from_dict(row) for row in rows[:limit]]
+        rows = self._execute(
+            """
+            select run_id,
+                   tupleElement(run, 1) as task_key,
+                   tupleElement(run, 2) as status,
+                   tupleElement(run, 3) as started_at,
+                   tupleElement(run, 4) as finished_at,
+                   tupleElement(run, 5) as duration_seconds,
+                   tupleElement(run, 6) as result,
+                   tupleElement(run, 7) as error,
+                   tupleElement(run, 8) as manual_request_id,
+                   tupleElement(run, 9) as request_params
+            from (
+                select run_id,
+                       argMax(
+                           tuple(task_key, status, started_at, finished_at, duration_seconds, result, error,
+                                 manual_request_id, request_params),
+                           tuple(isNotNull(finished_at), finished_at)
+                       ) as run
+                from data_ops_task_runs
+                where task_key = %(task_key)s
+                group by run_id
+            )
+            order by started_at desc
+            limit %(limit)s
+            """,
+            {"task_key": task_key, "limit": limit},
+        )
+        return [_run_from_dict(_run_from_row(row)) for row in rows]
+
     def _get_config(self, task_key: str) -> DataOpsTaskConfig:
         for config in self.list_task_configs():
             if config.task_key == task_key:
@@ -911,6 +947,21 @@ def _run_from_row(row: tuple[Any, ...]) -> dict[str, Any]:
         "error": row[7],
         "manual_request_id": row[8] if len(row) > 8 else None,
         "request_params": _decode_result(row[9]) if len(row) > 9 else {},
+    }
+
+
+def _run_from_dict(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "run_id": row["run_id"],
+        "task_key": row["task_key"],
+        "status": row["status"],
+        "started_at": row["started_at"],
+        "finished_at": row.get("finished_at"),
+        "duration_seconds": row.get("duration_seconds", 0.0),
+        "result": _decode_result(row.get("result")),
+        "error": row.get("error") or "",
+        "manual_request_id": row.get("manual_request_id"),
+        "request_params": _decode_result(row.get("request_params")),
     }
 
 
