@@ -21,21 +21,18 @@ def test_data_center_page_shows_clickhouse_quality_summary() -> None:
     assert "已忽略" in source
 
 
-def test_data_center_minute5_sync_uses_selected_trade_date() -> None:
+def test_data_center_moves_manual_minute5_control_to_task_scheduling() -> None:
     source = Path("frontend/src/pages/DataCenter.vue").read_text(encoding="utf-8")
-    sync_minute5_body = source.split("async function syncMinute5()", 1)[1].split("async function runDailyMaintenance()", 1)[0]
 
-    assert "minute5TradeDate" in source
-    assert 'value-format="YYYY-MM-DD"' in source
-    assert "trade_date: minute5TradeDate.value" in source
-    assert "daily_latest_date" not in sync_minute5_body
+    assert "task-scheduling" in source
+    assert "syncMinute5" not in source
+    assert "minute5TradeDate" not in source
 
 
-def test_data_center_page_uses_persisted_runner_tasks_instead_of_web_monitors() -> None:
+def test_data_center_keeps_runner_submissions_without_task_monitoring_state() -> None:
     source = Path("frontend/src/pages/DataCenter.vue").read_text(encoding="utf-8")
     client = Path("frontend/src/api/client.ts").read_text(encoding="utf-8")
 
-    assert "runDataOpsTaskOnce('minute5_intraday_sync'" in source
     assert "runDataOpsTaskOnce('post_close_maintenance')" in source
     assert "api.syncMinute5" not in source
     assert "api.runDailyMaintenance" not in source
@@ -43,57 +40,24 @@ def test_data_center_page_uses_persisted_runner_tasks_instead_of_web_monitors() 
     assert "runDailyMaintenance(payload" not in client
 
 
-def test_data_center_page_refreshes_persisted_task_status_only() -> None:
+def test_data_center_moves_task_status_management_to_task_scheduling_page() -> None:
     source = Path("frontend/src/pages/DataCenter.vue").read_text(encoding="utf-8")
-    client = Path("frontend/src/api/client.ts").read_text(encoding="utf-8")
 
-    assert "api.getDataOpsTasks" in source
-    assert "api.getMinute5Monitor" not in source
-    assert "api.getQuoteSnapshotMonitor" not in source
-    assert "api.getDataOpsScheduler" not in source
+    assert "任务调度" in source
+    assert "task-scheduling" in source
+    assert "更新任务状态" not in source
+    assert "dataOpsTaskRows" not in source
+    assert "api.getDataOpsTasks" not in source
 
 
-def test_data_center_page_shows_persisted_data_ops_tasks_after_health_matrix() -> None:
+def test_data_center_page_removes_persisted_data_ops_task_table() -> None:
     source = Path("frontend/src/pages/DataCenter.vue").read_text(encoding="utf-8")
-    client = Path("frontend/src/api/client.ts").read_text(encoding="utf-8")
 
-    assert source.index("数据健康矩阵") < source.index("更新任务状态") < source.index("高级诊断")
-    assert "dataOpsTaskRows" in source
-    assert "getDataOpsTasks" in source
-    assert "updateDataOpsTaskConfig" in source
-    assert "runDataOpsTaskOnce" in source
-    assert "手动运行一次" in source
-    assert "progress_percent" in source
-    assert "progress_message" in source
-    assert "dataOpsTaskProgressStatus" in source
-    assert "调度配置" in source
-    assert "dataOpsTaskScheduleValue" in source
-    assert "saveDataOpsTaskSchedule" in source
-    assert "执行时间" in source
-    assert "间隔秒数" in source
-    assert 'type="expand"' in source
-    assert 'row-key="task_key"' in source
-    assert "expandedDataOpsTaskKeys" in source
-    assert "@expand-change=\"onDataOpsTaskExpandChange\"" in source
-    assert "dataOpsTaskDetail" in source
-    assert "任务逻辑" in source
-    assert "触发规则" in source
-    assert "读写数据" in source
-    assert "检查方式" in source
-    assert "runner 可独立部署到其他服务器" in source
-    assert "最近 7 天优先腾讯行情" in source
-    assert "历史日期优先新浪" in source
-    assert "minute5_kline 未达到当前目标时间" in source
-    assert "腾讯 ifzq.gtimg.cn" in source
-    assert "除权除息数据同步" not in source
-    assert "策略数据就绪度快照" in source
-    assert "策略数据缺口回补" in source
-    assert "stock_data_readiness" in source
-    assert "按近 180 天窗口生成策略所需数据维度的覆盖率快照" in source
-    assert "DataOpsTaskStatus" in client
-    assert "DataOpsTasksResponse" in client
-    assert "DataOpsTaskConfigPayload" in client
-    assert "/api/data/ops-tasks" in client
+    assert source.index("数据健康矩阵") < source.index("高级诊断")
+    assert "data-ops-task-panel" not in source
+    assert "dataOpsTaskChanging" not in source
+    assert "updateDataOpsTaskEnabled" not in source
+    assert "saveDataOpsTaskSchedule" not in source
 
 
 def test_data_center_page_shows_quote_snapshot_pipeline_health() -> None:
@@ -145,7 +109,7 @@ def test_data_center_page_uses_operations_console_layout() -> None:
     assert "当前告警" in source
     assert "数据资产地图" in source
     assert "数据健康矩阵" in source
-    assert "更新任务中心" in source
+    assert "任务调度" in source
     assert "质量中心" in source
     assert "消费链路状态" in source
     assert "assetRows" in source
@@ -154,7 +118,7 @@ def test_data_center_page_uses_operations_console_layout() -> None:
     assert "datasetHealthRangeText" in source
     assert "update_mechanism" in source
     assert "consumer" in source
-    assert "operationRows" in source
+    assert "operationRows" not in source
     assert "consumerReadinessRows" in source
     assert "overallReadiness" in source
     assert "可用于尾盘选股" in source
@@ -182,7 +146,7 @@ def test_data_center_header_keeps_only_primary_actions() -> None:
     assert "停止持续更新" not in header
     assert "同步旧 Stock DB" not in header
     assert "高级诊断" in source
-    assert "manual-minute5-control" in source
+    assert "manual-minute5-control" not in source
     assert "dataset-build-control" not in source
     assert "本地 Research Datasets" not in source
 
@@ -192,7 +156,6 @@ def test_data_center_page_auto_refreshes_background_status() -> None:
 
     assert "startAutoRefresh" in source
     assert "stopAutoRefresh" in source
-    assert "window.setInterval(refreshOperationalStatus" in source
     assert "window.setInterval(refreshDataStatus" in source
     assert "onBeforeUnmount(stopAutoRefresh)" in source
 
@@ -343,10 +306,10 @@ def test_minute5_quality_repairs_use_persisted_runner_tasks() -> None:
     assert "repairMinute5MissingRows(payload" not in client
 
 
-def test_data_center_page_shows_quality_calendar_between_health_and_tasks() -> None:
+def test_data_center_page_shows_quality_calendar_after_health_matrix() -> None:
     source = Path("frontend/src/pages/DataCenter.vue").read_text(encoding="utf-8")
 
-    assert source.index("数据健康矩阵") < source.index("数据日历") < source.index("更新任务状态")
+    assert source.index("数据健康矩阵") < source.index("数据日历") < source.index("高级诊断")
     assert "qualityCalendarRange" in source
     assert "qualityCalendarSourceKeys" in source
     assert "loadQualityCalendar" in source
