@@ -113,14 +113,33 @@ function sortByRunTime(left: DataOpsTaskStatus, right: DataOpsTaskStatus) { retu
 function runTimeValue(task: DataOpsTaskStatus) { const value = task.last_finished_at ?? task.last_started_at ?? task.next_run_at; const timestamp = value ? Date.parse(value) : 0; return Number.isNaN(timestamp) ? 0 : timestamp }
 function scheduleConfig(task: DataOpsTaskStatus) { return task.schedule_kind === 'daily_time' ? { ...task.schedule_config, time: scheduleValue.value } : { ...task.schedule_config, interval_seconds: scheduleInterval.value } }
 
-async function loadTasks() { if (loading.value) return; loading.value = true; try { const response = await api.getDataOpsTasks(); const selectedTaskKey = selectedTask.value?.task_key; tasks.value = response.items; if (selectedTaskKey) selectedTask.value = response.items.find((task) => task.task_key === selectedTaskKey) ?? selectedTask.value } catch (error) { ElMessage.error(error instanceof Error ? error.message : '加载任务调度失败') } finally { loading.value = false } }
+const activeRefreshTaskKeys = computed(() => [...new Set([
+  ...tasks.value.filter((task) => ['running', 'queued'].includes(task.status)).map((task) => task.task_key),
+  ...(drawerOpen.value && selectedTask.value ? [selectedTask.value.task_key] : []),
+])])
+
+function mergeTask(incoming: DataOpsTaskStatus) {
+  const current = tasks.value.find((task) => task.task_key === incoming.task_key)
+  if (current) {
+    Object.assign(current, incoming)
+    if (selectedTask.value?.task_key === incoming.task_key) selectedTask.value = current
+    return
+  }
+  tasks.value.push(incoming)
+  if (selectedTask.value?.task_key === incoming.task_key) selectedTask.value = incoming
+}
+
+function mergeTasks(incoming: DataOpsTaskStatus[]) { incoming.forEach(mergeTask) }
+
+async function loadTasks() { if (loading.value) return; loading.value = true; try { const response = await api.getDataOpsTasks(); mergeTasks(response.items) } catch (error) { ElMessage.error(error instanceof Error ? error.message : '加载任务调度失败') } finally { loading.value = false } }
+async function refreshActiveTasks() { await Promise.all(activeRefreshTaskKeys.value.map(async (taskKey) => { try { mergeTask((await api.getDataOpsTask(taskKey)).item) } catch { /* Background polling must not interrupt the operator. */ } })) }
 async function openDetail(task: DataOpsTaskStatus) { const taskKey = task.task_key; selectedTask.value = task; scheduleValue.value = typeof task.schedule_config.time === 'string' ? task.schedule_config.time : '15:10'; scheduleInterval.value = Number(task.schedule_config.interval_seconds ?? 60); drawerOpen.value = true; runs.value = []; runsLoading.value = true; try { const response = await api.getDataOpsTaskRuns(taskKey); if (selectedTask.value?.task_key === taskKey) runs.value = response.items } catch (error) { if (selectedTask.value?.task_key === taskKey) { runs.value = []; ElMessage.error(error instanceof Error ? error.message : '加载运行记录失败') } } finally { if (selectedTask.value?.task_key === taskKey) runsLoading.value = false } }
-async function refreshSelectedTask(response: { item: DataOpsTaskStatus }) { tasks.value = tasks.value.map((task) => task.task_key === response.item.task_key ? response.item : task); selectedTask.value = response.item }
+async function refreshSelectedTask(response: { item: DataOpsTaskStatus }) { mergeTask(response.item) }
 async function saveEnabled(enabled: boolean) { if (!selectedTask.value) return; changingTask.value = selectedTask.value.task_key; try { await refreshSelectedTask(await api.updateDataOpsTaskConfig(selectedTask.value.task_key, { enabled, schedule_kind: selectedTask.value.schedule_kind, schedule_config: selectedTask.value.schedule_config, max_runtime_seconds: selectedTask.value.max_runtime_seconds, stale_after_seconds: selectedTask.value.stale_after_seconds })); ElMessage.success(enabled ? '任务已启用' : '任务已停用') } catch (error) { ElMessage.error(error instanceof Error ? error.message : '更新任务失败') } finally { changingTask.value = null } }
 async function saveSchedule() { if (!selectedTask.value) return; changingTask.value = selectedTask.value.task_key; try { await refreshSelectedTask(await api.updateDataOpsTaskConfig(selectedTask.value.task_key, { enabled: selectedTask.value.enabled, schedule_kind: selectedTask.value.schedule_kind, schedule_config: scheduleConfig(selectedTask.value), max_runtime_seconds: selectedTask.value.max_runtime_seconds, stale_after_seconds: selectedTask.value.stale_after_seconds })); ElMessage.success('调度配置已保存') } catch (error) { ElMessage.error(error instanceof Error ? error.message : '保存调度配置失败') } finally { changingTask.value = null } }
 async function confirmRunOnce(task: DataOpsTaskStatus) { try { await ElMessageBox.confirm(`将为“${task.label}”创建一次持久化运行请求，Web 不直接执行任务。`, '确认手动运行', { type: 'warning', confirmButtonText: '提交请求', cancelButtonText: '取消' }) } catch { return }; changingTask.value = task.task_key; try { await api.runDataOpsTaskOnce(task.task_key); ElMessage.success('已提交 Runner 手动运行请求'); await loadTasks(); if (selectedTask.value?.task_key === task.task_key) await openDetail(tasks.value.find((item) => item.task_key === task.task_key) ?? task) } catch (error) { ElMessage.error(error instanceof Error ? error.message : '提交任务失败') } finally { changingTask.value = null } }
 
-onMounted(() => { void loadTasks(); taskRefreshTimer = window.setInterval(loadTasks, 5000) })
+onMounted(() => { void loadTasks(); taskRefreshTimer = window.setInterval(refreshActiveTasks, 5000) })
 onBeforeUnmount(() => { if (taskRefreshTimer !== null) window.clearInterval(taskRefreshTimer) })
 </script>
 

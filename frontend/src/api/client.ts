@@ -735,6 +735,10 @@ export interface DataOpsTasksResponse {
   items: DataOpsTaskStatus[]
 }
 
+export interface DataOpsTaskResponse {
+  item: DataOpsTaskStatus
+}
+
 export interface DataOpsTaskRun {
   run_id: string
   task_key: string
@@ -1512,6 +1516,9 @@ export const api = {
   },
   getDataOpsTasks() {
     return request<DataOpsTasksResponse>('/api/data/ops-tasks')
+  },
+  getDataOpsTask(taskKey: string) {
+    return request<DataOpsTaskResponse>(`/api/data/ops-tasks/${encodeURIComponent(taskKey)}`)
   },
   getDataOpsTaskRuns(taskKey: string, limit = 20) {
     return request<DataOpsTaskRunsResponse>(`/api/data/ops-tasks/${encodeURIComponent(taskKey)}/runs?limit=${limit}`)

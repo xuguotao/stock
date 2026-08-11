@@ -50,7 +50,11 @@ def test_task_scheduling_page_refreshes_safely_and_keeps_drawer_requests_current
     source = Path("frontend/src/pages/TaskScheduling.vue").read_text(encoding="utf-8")
 
     assert "onMounted" in source and "onBeforeUnmount" in source
-    assert "window.setInterval(loadTasks, 5000)" in source
+    assert "window.setInterval(refreshActiveTasks, 5000)" in source
+    assert "activeRefreshTaskKeys" in source
+    assert "api.getDataOpsTask(taskKey)" in source
+    assert "function mergeTask" in source
+    assert "tasks.value = response.items" not in source
     assert "if (loading.value) return" in source
     assert "finally { loading.value = false }" in source
     assert ':model-value="selectedTask.enabled"' in source
@@ -61,8 +65,8 @@ def test_task_scheduling_page_refreshes_safely_and_keeps_drawer_requests_current
     assert "在线 Runner" in source
     assert "onlineRunnerCount" in source
     assert "runnerStatusLabel" in source
-    assert "const selectedTaskKey = selectedTask.value?.task_key" in source
-    assert "selectedTask.value = response.items.find((task) => task.task_key === selectedTaskKey) ?? selectedTask.value" in source
+    assert "Object.assign(current, incoming)" in source
+    assert "tasks.value.push(incoming)" in source
     assert "grid-template-columns: repeat(5, minmax(0, 1fr));" in source
     assert "@media (max-width: 900px) { .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }" in source
     assert "max_runtime_seconds: selectedTask.value.max_runtime_seconds" in source
@@ -87,5 +91,8 @@ def test_task_scheduling_documentation_records_operational_contract() -> None:
         "所选的每一个数据类型",
         "仅展示 failed 和 stale",
         "只作展示元数据，不提供筛选条件",
+        "状态刷新",
+        "按 `task_key` 就地合并",
+        "GET /api/data/ops-tasks/{task_key}",
     ]:
         assert text in documentation

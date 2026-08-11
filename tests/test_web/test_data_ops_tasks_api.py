@@ -168,6 +168,22 @@ def test_data_ops_tasks_api_lists_persisted_task_status(tmp_path) -> None:
     assert payload["items"][0]["impact_scope"] == "数据健康监控"
 
 
+def test_data_ops_tasks_api_reads_one_persisted_task_status(tmp_path) -> None:
+    client = TestClient(_app(FakeDataOpsRepository(), tmp_path))
+
+    response = client.get("/api/data/ops-tasks/quality_snapshot")
+
+    assert response.status_code == 200
+    assert response.json()["item"]["task_key"] == "quality_snapshot"
+    assert response.json()["item"]["label"] == "数据质量快照"
+
+
+def test_data_ops_tasks_api_rejects_unknown_single_task_status(tmp_path) -> None:
+    response = TestClient(_app(FakeDataOpsRepository(), tmp_path)).get("/api/data/ops-tasks/missing")
+
+    assert response.status_code == 404
+
+
 def test_data_ops_task_runs_api_returns_newest_runs_with_audit_fields(tmp_path) -> None:
     repo = FakeDataOpsRepository()
     repo.runs = [{
