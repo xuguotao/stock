@@ -46,6 +46,15 @@ def test_task_scheduling_page_exposes_operational_task_controls_in_drawer() -> N
     assert "function sortByRunTime" in source
 
 
+def test_task_scheduling_run_once_supplies_reconcile_trade_date() -> None:
+    source = Path("frontend/src/pages/TaskScheduling.vue").read_text(encoding="utf-8")
+
+    assert "function manualOverrideFor" in source
+    assert "mootdx_daily_kline_reconcile" in source
+    assert "trade_date: new Date().toLocaleDateString('en-CA')" in source
+    assert "api.runDataOpsTaskOnce(task.task_key, manualOverrideFor(task))" in source
+
+
 def test_task_scheduling_page_refreshes_safely_and_keeps_drawer_requests_current() -> None:
     source = Path("frontend/src/pages/TaskScheduling.vue").read_text(encoding="utf-8")
 
