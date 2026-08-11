@@ -4,6 +4,7 @@
       <h1 class="page-title">数据中心</h1>
       <div class="toolbar">
         <el-tag :type="qualityTagType(dataStatus?.quality?.status)" effect="plain">{{ overallReadiness }}</el-tag>
+        <el-button plain @click="$router.push({ name: 'task-scheduling' })">任务调度</el-button>
         <el-button type="primary" :loading="maintaining" @click="runDailyMaintenance">日常维护</el-button>
         <el-button :loading="loading" @click="loadData">刷新</el-button>
       </div>
@@ -182,117 +183,6 @@
         <strong>{{ selectedQualityCalendarCell.source_name }}</strong>
         <span>{{ qualityCalendarCellDetail(selectedQualityCalendarCell) }}</span>
       </div>
-    </div>
-
-    <div class="panel data-ops-task-panel">
-      <div class="section-header no-top-margin">
-        <div>
-          <h2 class="page-title">更新任务状态</h2>
-          <p class="section-subtitle">由 ClickHouse 配置和状态表驱动，runner 可独立部署到其他服务器</p>
-        </div>
-      </div>
-      <el-table
-        :data="dataOpsTaskRows"
-        row-key="task_key"
-        :expand-row-keys="expandedDataOpsTaskKeys"
-        empty-text="暂无更新任务状态"
-        @expand-change="onDataOpsTaskExpandChange"
-      >
-        <el-table-column type="expand">
-          <template #default="{ row }">
-            <div class="dataset-health-detail data-ops-task-detail">
-              <div><strong>任务逻辑</strong><span>{{ dataOpsTaskDetail(row.task_key).logic }}</span></div>
-              <div><strong>触发规则</strong><span>{{ dataOpsTaskDetail(row.task_key).trigger }}</span></div>
-              <div><strong>读写数据</strong><span>{{ dataOpsTaskDetail(row.task_key).data }}</span></div>
-              <div><strong>执行依赖</strong><span>{{ dataOpsTaskDetail(row.task_key).dependency }}</span></div>
-              <div><strong>检查方式</strong><span>{{ dataOpsTaskDetail(row.task_key).verification }}</span></div>
-              <div><strong>异常判断</strong><span>{{ dataOpsTaskDetail(row.task_key).failure }}</span></div>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="任务" min-width="170">
-          <template #default="{ row }">
-            <div class="dataset-health-name">
-              <strong>{{ dataOpsTaskTitle(row.task_key) }}</strong>
-              <small class="mono-text">{{ row.task_key }}</small>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="120" align="center">
-          <template #default="{ row }">
-            <el-tag :type="dataOpsTaskTagType(row.status)" effect="plain">{{ row.status }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="启用" width="90" align="center">
-          <template #default="{ row }">
-            <el-switch
-              :model-value="row.enabled"
-              :loading="dataOpsTaskChanging === row.task_key"
-              @change="(value: boolean) => updateDataOpsTaskEnabled(row, value)"
-            />
-          </template>
-        </el-table-column>
-        <el-table-column label="调度配置" min-width="210">
-          <template #default="{ row }">
-            <div class="inline-control data-ops-schedule-control">
-              <el-time-picker
-                v-if="row.schedule_kind === 'daily_time'"
-                :model-value="dataOpsTaskScheduleValue(row)"
-                format="HH:mm"
-                value-format="HH:mm"
-                placeholder="执行时间"
-                style="width: 112px"
-                @change="(value: string) => saveDataOpsTaskSchedule(row, value)"
-              />
-              <el-input-number
-                v-else
-                :model-value="dataOpsTaskScheduleValue(row)"
-                :min="5"
-                :max="86400"
-                :step="5"
-                controls-position="right"
-                style="width: 120px"
-                @change="(value: number | undefined) => saveDataOpsTaskSchedule(row, value)"
-              />
-              <small>{{ row.schedule_kind === 'daily_time' ? '执行时间' : '间隔秒数' }}</small>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="最近运行" min-width="220">
-          <template #default="{ row }">
-            <div class="dataset-health-range">
-              <span>{{ row.last_finished_at ?? row.last_started_at ?? '-' }}</span>
-              <small>{{ row.last_error || dataOpsTaskResultText(row) }}</small>
-              <el-progress
-                :percentage="row.progress_percent ?? (row.status === 'success' ? 100 : 0)"
-                :status="dataOpsTaskProgressStatus(row)"
-              />
-              <small>{{ row.progress_message ?? row.progress_stage ?? '等待进度' }}</small>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="心跳/Runner" min-width="180">
-          <template #default="{ row }">
-            <div class="dataset-health-range">
-              <span>{{ row.heartbeat_at ?? '-' }}</span>
-              <small>{{ row.runner_id ?? '-' }}</small>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="130" align="center">
-          <template #default="{ row }">
-            <el-button
-              size="small"
-              plain
-              :disabled="row.status === 'running'"
-              :loading="dataOpsTaskChanging === row.task_key"
-              @click="runDataOpsTaskOnce(row.task_key)"
-            >
-              手动运行一次
-            </el-button>
-          </template>
-        </el-table-column>
-      </el-table>
     </div>
 
     <el-collapse v-model="advancedSections" class="advanced-diagnostics">
@@ -486,28 +376,10 @@
       <div class="panel">
         <div class="section-header no-top-margin">
           <div>
-            <h2 class="page-title">更新任务中心</h2>
-            <p class="section-subtitle">当前任务、自动采集和可操作入口</p>
+            <h2 class="page-title">任务调度</h2>
+            <p class="section-subtitle">异常处置、Runner 状态、调度配置与手动运行统一在任务调度页管理。</p>
           </div>
-        </div>
-        <div class="operation-list">
-          <div v-for="row in operationRows" :key="row.key" class="operation-item">
-            <div>
-              <div class="operation-title">{{ row.title }}</div>
-              <div class="operation-desc">{{ row.detail }}</div>
-              <div v-if="row.key === 'minute5'" class="inline-control manual-minute5-control">
-                <el-date-picker
-                  v-model="minute5TradeDate"
-                  type="date"
-                  value-format="YYYY-MM-DD"
-                  placeholder="5分钟线日期"
-                  style="width: 150px"
-                />
-                <el-button size="small" :loading="syncingMinute5" @click="syncMinute5">更新 5分钟线</el-button>
-              </div>
-            </div>
-            <el-tag :type="row.type" effect="plain">{{ row.status }}</el-tag>
-          </div>
+          <el-button type="primary" plain @click="$router.push({ name: 'task-scheduling' })">打开任务调度</el-button>
         </div>
       </div>
     </div>
@@ -660,17 +532,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api, type DataHealthRepairPlan, type DataOpsTaskStatus, type DataQualityCalendarCell, type DataQualityCalendarDateRow, type DataQualityCalendarResponse, type DataReliabilityReport, type DataStatusResponse, type TailMlAuditResponse } from '../api/client'
+import { api, type DataHealthRepairPlan, type DataQualityCalendarCell, type DataQualityCalendarDateRow, type DataQualityCalendarResponse, type DataReliabilityReport, type DataStatusResponse, type TailMlAuditResponse } from '../api/client'
 
 const dataStatus = ref<DataStatusResponse | null>(null)
 const loading = ref(false)
-const syncingMinute5 = ref(false)
 const maintaining = ref(false)
 const repairingHealth = ref(false)
 const repairPlanLoading = ref(false)
-const dataOpsTasks = ref<DataOpsTaskStatus[]>([])
-const expandedDataOpsTaskKeys = ref<string[]>([])
-const dataOpsTaskChanging = ref<string | null>(null)
 const repairPlan = ref<DataHealthRepairPlan | null>(null)
 const reliabilityReport = ref<DataReliabilityReport | null>(null)
 const qualityCalendarRange = ref<[string, string]>(defaultQualityCalendarRange())
@@ -680,9 +548,7 @@ const qualityCalendarGenerating = ref(false)
 const qualityCalendarReport = ref<DataQualityCalendarResponse | null>(null)
 const selectedQualityCalendarCell = ref<DataQualityCalendarCell | null>(null)
 const tailMlAudit = ref<TailMlAuditResponse | null>(null)
-const minute5TradeDate = ref(todayLabel())
 const advancedSections = ref<string[]>([])
-let operationalRefreshTimer: number | null = null
 let dataStatusRefreshTimer: number | null = null
 
 const tableRows = computed(() => Object.entries(dataStatus.value?.tables ?? {}).map(([name, table]) => ({
@@ -814,11 +680,6 @@ const assetRows = computed(() => {
     },
   ]
 })
-const operationRows = computed(() => [
-  operationRow('post_close_maintenance', '日常维护', '补数据、质量检查、可选策略复核'),
-  operationRow('minute5_intraday_sync', '5分钟线更新', `目标日期 ${minute5TradeDate.value}`),
-])
-const dataOpsTaskRows = computed(() => dataOpsTasks.value)
 const consumerReadinessRows = computed(() => {
   const quality = dataStatus.value?.quality
   const dailyOk = quality?.scheduled_checks?.freshness.status === 'ok' && quality?.scheduled_checks?.today_anomalies.status === 'ok'
@@ -951,9 +812,8 @@ const databaseLocationLabel = computed(() => (
 async function loadData() {
   loading.value = true
   try {
-    const [reliabilityResult, dataOpsTasksResult, tailMlAuditResult, qualityCalendarResult] = await Promise.allSettled([
+    const [reliabilityResult, tailMlAuditResult, qualityCalendarResult] = await Promise.allSettled([
       api.getDataReliability(),
-      api.getDataOpsTasks(),
       api.getTailMlAudit(),
       loadQualityCalendar()
     ])
@@ -962,7 +822,6 @@ async function loadData() {
     reliabilityReport.value = reliabilityResponse
     dataStatus.value = reliabilityResponse.data_status
     repairPlan.value = reliabilityResponse.repair_plan
-    if (dataOpsTasksResult.status === 'fulfilled') dataOpsTasks.value = dataOpsTasksResult.value.items
     if (tailMlAuditResult.status === 'fulfilled') {
       tailMlAudit.value = tailMlAuditResult.value
     } else {
@@ -985,68 +844,6 @@ async function loadRepairPlan() {
     ElMessage.error(error instanceof Error ? error.message : '加载修复计划失败')
   } finally {
     repairPlanLoading.value = false
-  }
-}
-
-async function refreshOperationalStatus() {
-  try {
-    dataOpsTasks.value = (await api.getDataOpsTasks()).items
-  } catch {
-    // Keep the last known status on transient refresh failures.
-  }
-}
-
-async function updateDataOpsTaskEnabled(row: DataOpsTaskStatus, enabled: boolean) {
-  dataOpsTaskChanging.value = row.task_key
-  try {
-    const response = await api.updateDataOpsTaskConfig(row.task_key, {
-      enabled,
-      schedule_kind: row.schedule_kind,
-      schedule_config: row.schedule_config
-    })
-    dataOpsTasks.value = dataOpsTasks.value.map(item => item.task_key === row.task_key ? response.item : item)
-    ElMessage.success(enabled ? '任务已启用' : '任务已停用')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '更新任务配置失败')
-  } finally {
-    dataOpsTaskChanging.value = null
-  }
-}
-
-function onDataOpsTaskExpandChange(_row: DataOpsTaskStatus, expandedRows: DataOpsTaskStatus[]) {
-  expandedDataOpsTaskKeys.value = expandedRows.map(row => row.task_key)
-}
-
-async function saveDataOpsTaskSchedule(row: DataOpsTaskStatus, value: string | number | undefined) {
-  if (value === undefined || value === null || value === '') return
-  const scheduleConfig = dataOpsTaskScheduleConfig(row, value)
-  dataOpsTaskChanging.value = row.task_key
-  try {
-    const response = await api.updateDataOpsTaskConfig(row.task_key, {
-      enabled: row.enabled,
-      schedule_kind: row.schedule_kind,
-      schedule_config: scheduleConfig
-    })
-    dataOpsTasks.value = dataOpsTasks.value.map(item => item.task_key === row.task_key ? response.item : item)
-    ElMessage.success('调度配置已保存')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '保存调度配置失败')
-  } finally {
-    dataOpsTaskChanging.value = null
-  }
-}
-
-async function runDataOpsTaskOnce(taskKey: string) {
-  dataOpsTaskChanging.value = taskKey
-  try {
-    await api.runDataOpsTaskOnce(taskKey)
-    ElMessage.success('已提交手动运行请求')
-    const response = await api.getDataOpsTasks()
-    dataOpsTasks.value = response.items
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '提交任务失败')
-  } finally {
-    dataOpsTaskChanging.value = null
   }
 }
 
@@ -1097,33 +894,6 @@ async function loadDataStatusFallback() {
   repairPlan.value = await api.getDataHealthRepairPlan()
 }
 
-async function syncMinute5() {
-  if (!minute5TradeDate.value) {
-    ElMessage.warning('请选择 5分钟线日期')
-    return
-  }
-  try {
-    await ElMessageBox.confirm(
-      `将按非 ST 股票全市场更新 ${minute5TradeDate.value} 的 5分钟线，任务可能运行较久。`,
-      '更新 5分钟线',
-      { type: 'warning', confirmButtonText: '开始更新', cancelButtonText: '取消' }
-    )
-  } catch {
-    return
-  }
-
-  syncingMinute5.value = true
-  try {
-    await api.runDataOpsTaskOnce('minute5_intraday_sync', { trade_date: minute5TradeDate.value, limit: 0, include_st: false })
-    ElMessage.success('已提交 runner 手动运行请求')
-    await refreshOperationalStatus()
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '5分钟线更新失败')
-  } finally {
-    syncingMinute5.value = false
-  }
-}
-
 async function runDailyMaintenance() {
   const tradeDate = dataStatus.value?.health.daily_latest_date
   try {
@@ -1140,7 +910,6 @@ async function runDailyMaintenance() {
   try {
     await api.runDataOpsTaskOnce('post_close_maintenance')
     ElMessage.success('已提交 runner 日终维护请求')
-    await refreshOperationalStatus()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '日常维护失败')
   } finally {
@@ -1164,7 +933,6 @@ async function repairDataHealth() {
     const actionKeys = repairPlan.value?.actions.filter((action) => action.auto_repair).map((action) => action.key) ?? []
     await api.runDataOpsTaskOnce('data_health_repair', { action_keys: actionKeys })
     ElMessage.success('已提交 runner 数据健康修复请求')
-    await refreshOperationalStatus()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '数据健康修复失败')
   } finally {
@@ -1192,16 +960,11 @@ async function repairDatasetHealth(row: NonNullable<DataStatusResponse['datasets
   try {
     await api.runDataOpsTaskOnce('data_health_repair', { action_keys: actionableKeys })
     ElMessage.success(`已提交 runner ${row.name} 修复请求`)
-    await refreshOperationalStatus()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : `${row.name} 修复失败`)
   } finally {
     repairingHealth.value = false
   }
-}
-
-function todayLabel() {
-  return new Date().toLocaleDateString('en-CA')
 }
 
 function defaultQualityCalendarRange(): [string, string] {
@@ -1222,114 +985,6 @@ function qualityTagType(status?: string) {
   return 'info'
 }
 
-function dataOpsTaskTagType(status?: string) {
-  if (status === 'running') return 'primary'
-  if (status === 'disabled') return 'info'
-  return qualityTagType(status)
-}
-
-function dataOpsTaskTitle(taskKey: string) {
-  const titles: Record<string, string> = {
-    stock_master_sync: '股票主数据同步',
-    post_close_maintenance: '日终维护',
-    minute5_intraday_sync: '5m 分钟线同步',
-    quote_snapshot_capture: '行情快照采集',
-    quote_rollup_refresh: '快照聚合刷新',
-    quality_snapshot: '数据质量快照',
-    stock_readiness_snapshot: '策略数据就绪度快照',
-    stock_readiness_repair: '策略数据缺口回补'
-  }
-  return titles[taskKey] ?? taskKey
-}
-
-function dataOpsTaskDetail(taskKey: string) {
-  const details: Record<string, { logic: string; trigger: string; data: string; dependency: string; verification: string; failure: string }> = {
-    stock_master_sync: {
-      logic: '同步当前 A 股股票池和基础名称信息，为日线、分钟线、行情快照和质量检查提供统一标的范围。',
-      trigger: '按 daily_time 执行，默认 08:30；也支持手动运行一次。',
-      data: '读取腾讯 getBoardRankList 股票池接口；写入 ClickHouse stocks，并保留系统已有行业、上市日期等补充字段。',
-      dependency: '依赖腾讯股票池接口、ClickHouse stocks 表和股票代码标准化规则。',
-      verification: '检查 fetched_rows、inserted_rows、preserved_enrichment_rows，以及健康矩阵和后续任务的 expected_symbols 是否稳定。',
-      failure: '腾讯股票池接口不可用、分页返回异常、ClickHouse 写入失败或 stocks 表结构不兼容。'
-    },
-    post_close_maintenance: {
-      logic: '收盘后串联补齐 5m 分钟线、聚合修复日线、同步指数日线、写入质量快照；可作为日终数据闭环入口。',
-      trigger: '交易日到达配置时间后执行一次，默认 15:10；也支持手动运行一次。',
-      data: '读取 minute5_kline、daily_kline、index_daily、stocks；写入 daily_kline、index_daily、data_source_health、data_ops_task_runs、data_ops_task_heartbeats。',
-      dependency: '依赖 ClickHouse、5m 同步函数、日线聚合函数、指数日线同步函数和质量检查函数。',
-      verification: '查看任务进度、last_result、data_source_health 行数，以及健康矩阵中日线/分钟线/指数日线状态。',
-      failure: '同步函数异常、ClickHouse 不可用、质量检查失败或 runner 心跳停留在 running 超过阈值。'
-    },
-    minute5_intraday_sync: {
-      logic: '交易时段按配置间隔检查当日 5m K 线缺口，只同步 minute5_kline 未达到当前目标时间或 bar 数不足的标的，为尾盘策略、个股趋势和日终日线聚合提供分钟数据。',
-      trigger: '交易日上午和下午时段按 interval_seconds 执行，默认 60 秒；非交易日和非交易时段跳过。',
-      data: '读取 ClickHouse stocks 作为股票池，默认排除 ST；最近 7 天优先腾讯行情，失败或无数据后回退新浪、AKShare；历史日期优先新浪，再腾讯、AKShare；写入 ClickHouse minute5_kline，并记录 data_ops 心跳和运行结果。',
-      dependency: '依赖腾讯 ifzq.gtimg.cn 5m K 线接口、新浪分钟行情、AKShare/东方财富分钟行情、ClickHouse stocks 和 minute5_kline。',
-      verification: '检查 minute5_kline 最新桶、覆盖标的数、缺失标的样本、inserted_rows、remaining_symbols 和任务进度。',
-      failure: '行情源无数据、网络超时、单轮执行超过 interval_seconds 后调度被后续轮次挤压、ClickHouse 写入失败或长时间 running 无心跳。'
-    },
-    quote_snapshot_capture: {
-      logic: '交易时段按高频间隔采集实时行情快照，为盘中状态、快照聚合和尾盘快速数据模式提供输入。',
-      trigger: '交易时段按 interval_seconds 执行，默认 10 秒；非交易时段跳过。',
-      data: '读取 Tencent 实时行情；写入 stock_quote_snapshots，并记录 data_ops 心跳和运行结果。',
-      dependency: '依赖实时行情源、网络稳定性、chunk 配置和 ClickHouse 写入能力。',
-      verification: '检查 stock_quote_snapshots 最新时间、覆盖标的数、缺失轮次和任务进度。',
-      failure: '行情源超时、chunk 过大导致失败、快照缺失率过高或 ClickHouse 写入失败。'
-    },
-    quote_rollup_refresh: {
-      logic: '把原始行情快照合并刷新成 1m/5m 聚合层，供分钟图、尾盘快照兜底和质量检查使用。',
-      trigger: '交易时段按 interval_seconds 执行，默认 60 秒；也可手动运行。',
-      data: '读取 stock_quote_snapshots；写入或优化 stock_quote_snapshots_1m、stock_quote_snapshots_5m。',
-      dependency: '依赖原始快照已有数据、ClickHouse 聚合/优化能力。',
-      verification: '检查 1m/5m 聚合最新桶、重复键、覆盖标的数和快照数据体系健康。',
-      failure: '原始快照为空、聚合表重复异常、OPTIMIZE 失败或 ClickHouse 不可用。'
-    },
-    quality_snapshot: {
-      logic: '按配置间隔执行数据质量检查，并把健康矩阵核心结果写入历史快照，方便趋势化观察。',
-      trigger: '按 interval_seconds 执行，默认 300 秒；可手动运行一次。',
-      data: '读取 ClickHouse system tables、daily_kline、minute5_kline、stock_quote_snapshots、聚合表等；写入 data_source_health。',
-      dependency: '依赖质量检查 SQL、ClickHouse 读写能力和数据源健康规则。',
-      verification: '检查 data_source_health 新增行数、健康矩阵状态和任务 last_result.rows。',
-      failure: '质量 SQL 执行失败、ClickHouse 不可用、写入 data_source_health 失败或 runner 心跳超时。'
-    },
-    stock_readiness_snapshot: {
-      logic: '按近 180 天窗口生成策略所需数据维度的覆盖率快照，目前默认检查日线和 5m 分钟线是否达到策略可用标准。',
-      trigger: '交易日按 daily_time 执行，默认 15:40；也支持手动运行一次。',
-      data: '读取 stocks、trade_calendar、daily_kline、minute5_kline 等策略输入表；写入 stock_data_readiness 和 stock_data_readiness_gaps。',
-      dependency: '依赖股票池、交易日历、日线/分钟线数据已经完成同步，以及 ClickHouse 就绪度表结构。',
-      verification: '检查 stock_data_readiness 中 query_trade_days、coverage_ratio、missing_days、status 和 repair_supported。',
-      failure: '前置行情数据缺失、交易日历不足、窗口参数不完整、ClickHouse 查询失败或写入快照失败。'
-    },
-    stock_readiness_repair: {
-      logic: '根据 stock_data_readiness_gaps 中可修复缺口，触发日线或 5m 分钟线补齐，并在回补后刷新对应标的的就绪度快照。',
-      trigger: '默认禁用，仅手动运行；适合在就绪度页面发现可回补缺口后定向执行。',
-      data: '读取 stock_data_readiness_gaps、stocks、daily_kline、minute5_kline；写入补齐后的行情表、stock_data_readiness 和 stock_data_readiness_gaps。',
-      dependency: '依赖日线和 5m 补数函数、外部行情源、ClickHouse 写入能力和快照任务的维度定义。',
-      verification: '检查 queued、repaired、failed、remaining_gaps，以及回补后就绪度页面中可回补数量是否下降。',
-      failure: '行情源无法补齐、缺口维度不支持自动回补、单标的补数异常或刷新快照失败。'
-    }
-  }
-  return details[taskKey] ?? {
-    logic: '未登记任务逻辑。',
-    trigger: '按 ClickHouse 中的任务配置执行。',
-    data: '查看任务配置和运行结果确认读写范围。',
-    dependency: '查看 runner 日志确认依赖。',
-    verification: '查看任务状态、运行结果和心跳。',
-    failure: '查看最近错误和 runner 日志。'
-  }
-}
-
-function dataOpsTaskResultText(row: DataOpsTaskStatus) {
-  const keys = Object.keys(row.last_result ?? {})
-  if (!keys.length) return '暂无结果'
-  return keys.slice(0, 3).join('，')
-}
-
-function dataOpsTaskProgressStatus(row: DataOpsTaskStatus) {
-  if (row.status === 'failed' || row.status === 'stale') return 'exception'
-  if (row.status === 'success') return 'success'
-  return undefined
-}
 
 function qualityCalendarCell(row: DataQualityCalendarDateRow, sourceKey: string) {
   return row.sources.find((cell) => cell.source_key === sourceKey) ?? null
@@ -1361,18 +1016,6 @@ function qualityCalendarCellDetail(cell: DataQualityCalendarCell) {
   return parts.join('，')
 }
 
-function dataOpsTaskScheduleValue(row: DataOpsTaskStatus) {
-  if (row.schedule_kind === 'daily_time') {
-    return typeof row.schedule_config.time === 'string' ? row.schedule_config.time : '15:10'
-  }
-  const value = Number(row.schedule_config.interval_seconds ?? 60)
-  return Number.isFinite(value) ? value : 60
-}
-
-function dataOpsTaskScheduleConfig(row: DataOpsTaskStatus, value: string | number) {
-  if (row.schedule_kind === 'daily_time') return { ...row.schedule_config, time: String(value) }
-  return { ...row.schedule_config, interval_seconds: Number(value) }
-}
 
 function formatNumber(value: number) {
   return new Intl.NumberFormat('zh-CN').format(value)
@@ -1448,28 +1091,12 @@ function datasetActionableRepairKeys(row: NonNullable<DataStatusResponse['datase
     .map((action) => action.key)
 }
 
-function operationRow(taskKey: string, title: string, fallbackDetail: string) {
-  const task = dataOpsTasks.value.find((item) => item.task_key === taskKey)
-  return {
-    key: taskKey,
-    title,
-    status: task?.status ?? 'idle',
-    type: dataOpsTaskTagType(task?.status),
-    detail: task?.progress_message || fallbackDetail
-  }
-}
-
 function startAutoRefresh() {
   stopAutoRefresh()
-  operationalRefreshTimer = window.setInterval(refreshOperationalStatus, 3000)
   dataStatusRefreshTimer = window.setInterval(refreshDataStatus, 15000)
 }
 
 function stopAutoRefresh() {
-  if (operationalRefreshTimer !== null) {
-    window.clearInterval(operationalRefreshTimer)
-    operationalRefreshTimer = null
-  }
   if (dataStatusRefreshTimer !== null) {
     window.clearInterval(dataStatusRefreshTimer)
     dataStatusRefreshTimer = null

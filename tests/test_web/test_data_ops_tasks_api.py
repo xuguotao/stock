@@ -68,6 +68,7 @@ class FakeDataOpsRepository:
             self.configs[task_key] = DataOpsTaskConfig(task_key=task_key, enabled=False, schedule_kind="manual")
         self.manual_runs: list[tuple[str, dict | None]] = []
         self.manual_requests: dict[str, DataOpsManualRequest] = {}
+        self.runs: list[dict] = []
 
     def ensure_tables(self):
         return None
@@ -104,6 +105,10 @@ class FakeDataOpsRepository:
                     schedule_config=config.schedule_config,
                 ))
         return statuses
+
+    def list_task_runs(self, task_key, *, limit):
+        runs = [run for run in self.runs if run["task_key"] == task_key]
+        return sorted(runs, key=lambda run: run["started_at"], reverse=True)[:limit]
 
     def upsert_task_config(self, config, now=None):
         self.configs[config.task_key] = config
@@ -154,6 +159,50 @@ def test_data_ops_tasks_api_lists_persisted_task_status(tmp_path) -> None:
     assert payload["items"][0]["progress_message"] == "写入质量快照"
     assert payload["items"][0]["max_runtime_seconds"] == 1800
     assert payload["items"][0]["stale_after_seconds"] == 300
+    assert payload["items"][0]["label"] == "数据质量快照"
+    assert payload["items"][0]["source"] == {"key": "internal", "name": "内部计算"}
+    assert payload["items"][0]["primary_data_type"] == "质量审计"
+    assert payload["items"][0]["data_types"] == ["质量审计"]
+    assert payload["items"][0]["operation_kind"] == "校验"
+    assert payload["items"][0]["description"] == "生成数据质量快照。"
+    assert payload["items"][0]["impact_scope"] == "数据健康监控"
+
+
+def test_data_ops_task_runs_api_returns_newest_runs_with_audit_fields(tmp_path) -> None:
+    repo = FakeDataOpsRepository()
+    repo.runs = [{
+        "run_id": "run-1", "task_key": "quality_snapshot", "status": "success",
+        "started_at": datetime(2026, 7, 22, 10, 0), "finished_at": datetime(2026, 7, 22, 10, 1),
+        "duration_seconds": 60.0, "result": {"rows": 1}, "error": "",
+        "manual_request_id": None, "request_params": {},
+    }, {
+        "run_id": "run-2", "task_key": "quality_snapshot", "status": "failed",
+        "started_at": datetime(2026, 7, 22, 11, 0), "finished_at": datetime(2026, 7, 22, 11, 2),
+        "duration_seconds": 120.0, "result": {"rows": 2}, "error": "timeout",
+        "manual_request_id": "request-2", "request_params": {"scope": "retry"},
+    }]
+
+    response = TestClient(_app(repo, tmp_path)).get("/api/data/ops-tasks/quality_snapshot/runs?limit=1")
+
+    assert response.status_code == 200
+    assert response.json() == {"items": [{
+        "run_id": "run-2", "task_key": "quality_snapshot", "status": "failed",
+        "started_at": "2026-07-22 11:00:00", "finished_at": "2026-07-22 11:02:00",
+        "duration_seconds": 120.0, "result": {"rows": 2}, "error": "timeout",
+        "manual_request_id": "request-2", "request_params": {"scope": "retry"},
+    }]}
+
+
+def test_data_ops_task_runs_api_rejects_unknown_task_and_invalid_limit(tmp_path) -> None:
+    client = TestClient(_app(FakeDataOpsRepository(), tmp_path))
+
+    missing = client.get("/api/data/ops-tasks/missing/runs")
+    too_small = client.get("/api/data/ops-tasks/quality_snapshot/runs?limit=0")
+    too_large = client.get("/api/data/ops-tasks/quality_snapshot/runs?limit=101")
+
+    assert missing.status_code == 404
+    assert too_small.status_code == 422
+    assert too_large.status_code == 422
 
 
 def test_data_ops_tasks_api_updates_config(tmp_path) -> None:

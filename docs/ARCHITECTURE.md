@@ -37,9 +37,9 @@ Web 后台采用 FastAPI + Vue 3 + Element Plus + ECharts。它是控制面，�
 - `src.web.backend.data_health_repair`：把数据质量告警映射为可执行或手动修复动作。
 - `src.web.backend.backtests`：尾盘回测 API 模型和执行器，复用现有 `BacktestEngine`、`TailSessionFactor` 和 research dataset 读取能力。
 - `src.web.backend.fund_tail`：基金尾盘 Web 适配层，复用基金尾盘研究函数、ClickHouse 基金数据和基金监控池。
-- `frontend/`：Vue 3 + TypeScript + Element Plus + ECharts 控制台，当前包含数据中心、任务中心、尾盘选择、策略复盘、基金尾盘和投资渠道页面。
+- `frontend/`：Vue 3 + TypeScript + Element Plus + ECharts 控制台，当前包含数据中心、任务调度、任务中心、尾盘选择、策略复盘、基金尾盘和投资渠道页面。
 
-Web 层只做编排、可视化、配置管理和一次性任务触发，不复制策略逻辑，也不应该承载必须长期运行的数据更新循环。数据中心主视图以“数据健康矩阵”和“更新任务状态”为核心：健康矩阵回答数据源现在是否可用，更新任务状态回答数据为什么会好/坏以及后续能否自动维持。
+Web 层只做编排、可视化、配置管理和一次性任务触发，不复制策略逻辑，也不应该承载必须长期运行的数据更新循环。数据中心主视图只关注数据健康矩阵、质量结果和修复入口；任务调度页面是运维优先的任务控制面，负责告警、任务状态、runner 心跳、运行历史和受控手动运行。数据健康需要调度处置时链接到任务调度页，不在数据中心复制任务管理。
 
 当前 Web 进程仍有若干进程内后台任务和守护状态，后续目标是拆为独立数据更新 runner：runner 脱离后台常驻运行，Web 只读取持久化任务状态、修改配置、手动触发一次性任务或暂停/恢复任务。
 
@@ -51,6 +51,8 @@ Web 层只做编排、可视化、配置管理和一次性任务触发，不复�
 - `data_ops_task_runs` 保存每次运行结果和错误。
 - `data_ops_task_heartbeats` 保存 runner 存活和当前任务心跳。
 - runner 本地配置只保存 ClickHouse 连接、日志目录和 runner id，不保存业务任务状态。
+
+任务调度的分类由后端静态目录提供，不写入 ClickHouse 调度表：每个任务拥有一个数据源、一个主数据类型和多个数据类型标签，另带任务性质、说明与影响范围。静态分类只用于展示、默认聚合与筛选；任务配置、手动请求、运行记录和心跳仍是唯一运行事实来源。详见 [任务调度管理控制面](task-scheduling-management.md)。
 - runner 支持按任务组拆分部署：`realtime` 负责快照采集和聚合刷新，`intraday` 负责 5m 分钟线同步，`maintenance` 负责质量快照和日终维护。交易时段不应让全市场 5m 同步阻塞实时快照链路。
 
 ## 数据层

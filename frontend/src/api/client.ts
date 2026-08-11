@@ -722,10 +722,34 @@ export interface DataOpsTaskStatus {
   progress_message: string | null
   progress_processed: number | null
   progress_total: number | null
+  label: string
+  source: { key: string; name: string }
+  primary_data_type: string
+  data_types: string[]
+  operation_kind: string
+  description: string
+  impact_scope: string
 }
 
 export interface DataOpsTasksResponse {
   items: DataOpsTaskStatus[]
+}
+
+export interface DataOpsTaskRun {
+  run_id: string
+  task_key: string
+  status: string
+  started_at: string | null
+  finished_at: string | null
+  duration_seconds: number | null
+  result: Record<string, unknown> | null
+  error: string
+  manual_request_id: string | null
+  request_params: Record<string, unknown>
+}
+
+export interface DataOpsTaskRunsResponse {
+  items: DataOpsTaskRun[]
 }
 
 export interface DataOpsTaskConfigPayload {
@@ -1488,6 +1512,9 @@ export const api = {
   },
   getDataOpsTasks() {
     return request<DataOpsTasksResponse>('/api/data/ops-tasks')
+  },
+  getDataOpsTaskRuns(taskKey: string, limit = 20) {
+    return request<DataOpsTaskRunsResponse>(`/api/data/ops-tasks/${encodeURIComponent(taskKey)}/runs?limit=${limit}`)
   },
   getMootdxMonitor() {
     return request<MootdxMonitorResponse>('/api/data/mootdx/monitor')

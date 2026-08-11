@@ -19,11 +19,13 @@ import TailBacktest from './pages/TailBacktest.vue'
 import TailLiveSelection from './pages/TailLiveSelection.vue'
 import TailModelLab from './pages/TailModelLab.vue'
 import TailReplayBacktest from './pages/TailReplayBacktest.vue'
+import TaskScheduling from './pages/TaskScheduling.vue'
 import WatchlistMonitor from './pages/WatchlistMonitor.vue'
 
 export const navigationRoutes = [
   { name: 'dashboard', label: '总览' },
   { name: 'data', label: '数据中心' },
+  { name: 'task-scheduling', label: '任务调度' },
   { name: 'minute5-quality', label: '5m质量巡检' },
   { name: 'mootdx-monitor', label: 'Mootdx 数据源' },
   { name: 'mootdx-catalog-quality', label: 'Mootdx 目录质量' },
@@ -87,6 +89,7 @@ export const router = createRouter({
     { path: '/', redirect: (to) => legacyPageRedirect(to.query) ?? { name: 'dashboard' } },
     { path: '/dashboard', name: 'dashboard', component: Dashboard },
     { path: '/data', name: 'data', component: DataCenter },
+    { path: '/task-scheduling', name: 'task-scheduling', component: TaskScheduling },
     { path: '/minute5-quality', name: 'minute5-quality', component: Minute5Quality },
     { path: '/mootdx-monitor', name: 'mootdx-monitor', component: MootdxMonitor },
     { path: '/mootdx/catalog-quality', name: 'mootdx-catalog-quality', component: CatalogQuality },

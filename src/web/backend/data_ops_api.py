@@ -8,6 +8,8 @@ from typing import Any, Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from src.data_ops.task_catalog import task_catalog_item
+
 
 _DATA_HEALTH_REPAIR_ACTION_KEYS = frozenset({
     "minute5_sync", "daily_from_minute5", "quote_snapshot_sync", "quote_rollup_optimize",
@@ -201,6 +203,7 @@ def request_data_ops_manual_run(repository: Any, task_key: str, manual_override:
 
 def data_ops_status_item(status: Any) -> dict[str, Any]:
     return {
+        **task_catalog_item(status.task_key),
         "task_key": status.task_key, "enabled": status.enabled, "status": status.status,
         "schedule_kind": status.schedule_kind, "schedule_config": status.schedule_config,
         "max_runtime_seconds": status.max_runtime_seconds, "stale_after_seconds": status.stale_after_seconds,
@@ -231,6 +234,16 @@ def data_ops_manual_request_lifecycle_item(lifecycle: dict[str, Any]) -> dict[st
         "heartbeat": ({"runner_id": heartbeat["runner_id"], "task_key": heartbeat["task_key"],
                        "heartbeat_at": iso_or_none(heartbeat["heartbeat_at"]), "status": heartbeat["status"],
                        "message": heartbeat["message"]} if heartbeat else None),
+    }
+
+
+def data_ops_run_item(run: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "run_id": run["run_id"], "task_key": run["task_key"], "status": run["status"],
+        "started_at": iso_or_none(run["started_at"]), "finished_at": iso_or_none(run.get("finished_at")),
+        "duration_seconds": run.get("duration_seconds", 0.0), "result": run.get("result") or {},
+        "error": run.get("error") or "", "manual_request_id": run.get("manual_request_id"),
+        "request_params": run.get("request_params") or {},
     }
 
 

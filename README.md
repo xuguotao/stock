@@ -44,7 +44,7 @@ npm install
 npm run dev
 ```
 
-数据任务 runner 的部署、任务组和验收方式见 [数据运维 runner 部署说明](docs/data_ops_runner_deployment.md)。生产或长期运行前，应先在 Web 的任务状态页或 ClickHouse 审计表确认最近一次运行结果；不要把研究脚本当作常驻同步服务。
+数据任务 runner 的部署、任务组和验收方式见 [数据运维 runner 部署说明](docs/data_ops_runner_deployment.md)。生产或长期运行前，应先在 Web 的任务调度页或 ClickHouse 审计表确认最近一次运行结果；不要把研究脚本当作常驻同步服务。
 
 ## 文档入口
 
