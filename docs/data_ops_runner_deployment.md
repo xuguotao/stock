@@ -108,7 +108,7 @@ python -m src.data_ops.runner --once --task-group maintenance
 - 不需要启动 Web 后台。
 - 不需要存在 `data/web/jobs.legacy_local_db3`。
 - ClickHouse 中出现 `data_ops_task_config`、`data_ops_manual_requests`、`data_ops_task_runs`、`data_ops_task_heartbeats`。
-- Web 后台连接同一个 ClickHouse 后，可以在数据中心看到任务状态。
+- Web 后台连接同一个 ClickHouse 后，可以在任务调度页面看到任务状态。
 
 ## macOS launchd
 
@@ -182,7 +182,7 @@ systemctl enable --now stock-data-ops@maintenance.service
 
 ## 后台确认
 
-启动 runner 后，打开数据中心的“更新任务状态”。如果 Web 后台和 runner 连接同一个 ClickHouse，应能看到：
+启动 runner 后，打开“任务调度”页面。如果 Web 后台和 runner 连接同一个 ClickHouse，应能看到：
 
 - 任务启停配置。
 - 最近运行结果。
@@ -190,9 +190,13 @@ systemctl enable --now stock-data-ops@maintenance.service
 - runner 心跳。
 - 手动运行触发状态。
 
+数据中心只显示数据健康、质量与修复入口，不承担调度任务管理。任务调度页按静态目录中的数据源、主数据类型和多数据类型标签筛选任务；这些标签不是 runner 配置，也不需要部署到 runner 本地。
+
 ## 手动触发审计（只读）
 
-Web 的“运行一次”只写控制面持久化记录：更新 `data_ops_task_config.manual_trigger` 镜像，并追加一条 `data_ops_manual_requests` 请求。请求记录包含不可变的 `request_id` 与经过任务参数契约校验的 `params`；Web 不执行同步、修复或监控循环。runner 从请求表顺序消费，写入 `data_ops_task_runs.manual_request_id/request_params` 与心跳，再将请求标记为 `success` 或 `failed`。
+Web 的“运行一次”只写控制面持久化记录：更新 `data_ops_task_config.manual_trigger` 镜像，并追加一条 `data_ops_manual_requests` 请求。请求记录包含不可变的 `request_id` 与经过任务参数契约校验的 `params`；告警和详情页必须先确认，Web 不直接在 Web 进程执行同步、修复或监控循环。runner 从请求表顺序消费，写入 `data_ops_task_runs.manual_request_id/request_params` 与心跳，再将请求标记为 `success` 或 `failed`。
+
+任务详情的只读运行历史接口为 `GET /api/data/ops-tasks/{task_key}/runs?limit=1..100`（默认 20，服务端限制 1–100）。该接口按 `started_at` 倒序返回，并按 `run_id` 去重：对于同一运行的 started 与 completed 追加记录，`finished_at` 非空的终态记录优先，不能将历史 running 记录误判为仍在执行。
 
 同一个 `task_key` 当前必须只有一个 runner 消费者。`realtime`、`intraday`、`maintenance` 可以并行，但不得部署两个 runner 抢占同一任务；若以后需要竞争消费，应迁移到提供原子 claim/lease 的队列或事务性存储。
 

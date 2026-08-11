@@ -65,3 +65,25 @@ def test_task_scheduling_page_refreshes_safely_and_keeps_drawer_requests_current
     assert "selectedTask.value = response.items.find((task) => task.task_key === selectedTaskKey) ?? selectedTask.value" in source
     assert "grid-template-columns: repeat(5, minmax(0, 1fr));" in source
     assert "@media (max-width: 900px) { .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }" in source
+
+
+def test_task_scheduling_documentation_records_operational_contract() -> None:
+    documentation = Path("docs/task-scheduling-management.md").read_text(encoding="utf-8")
+
+    for text in [
+        "运维优先",
+        "静态任务目录",
+        "数据源",
+        "数据类型",
+        "主数据类型",
+        "AND",
+        "GET /api/data/ops-tasks/{task_key}/runs?limit=1..100",
+        "终态记录",
+        "不直接在 Web 进程执行",
+        "数据中心",
+        "不新增或修改 ClickHouse 表结构",
+        "所选的每一个数据类型",
+        "仅展示 failed 和 stale",
+        "只作展示元数据，不提供筛选条件",
+    ]:
+        assert text in documentation
