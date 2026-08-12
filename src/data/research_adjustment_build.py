@@ -150,7 +150,7 @@ def _capture_input_ingest_seq(client: Any) -> int:
     """
     rows = client.execute(
         """select max(ingest_seq) from mootdx_ingestion_runs final
-        where task_key in ('stock_kline_daily', 'xdxr') and status = 'succeeded'"""
+        where task_key in ('stock_kline_daily', 'xdxr', 'mootdx_history_baseline') and status = 'succeeded'"""
     )
     return int(rows[0][0] or 0) if rows else 0
 

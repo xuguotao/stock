@@ -39,6 +39,7 @@ def ensure_mootdx_tables(client: Any) -> None:
         client.execute(sql)
     client.execute(MOOTDX_XDXR_CURRENT_VIEW_SQL)
     _ensure_mootdx_ingest_sequence_columns(client)
+    _ensure_mootdx_stock_kline_retention(client)
     _ensure_mootdx_ingestion_runs_retention(client)
     _ensure_mootdx_xdxr_symbol_runs_columns(client)
     _ensure_mootdx_catalog_lifecycle_columns(client)
@@ -141,6 +142,20 @@ def _ensure_mootdx_ingestion_runs_retention(client: Any) -> None:
     create_table_query = str(rows[0][0]) if rows else ""
     if " TTL " in create_table_query.upper():
         client.execute("alter table mootdx_ingestion_runs remove ttl")
+
+
+def _ensure_mootdx_stock_kline_retention(client: Any) -> None:
+    """Keep Mootdx raw bars permanently; research baselines need full history."""
+    rows = client.execute(
+        """
+        select create_table_query
+        from system.tables
+        where database = currentDatabase() and name = 'mootdx_stock_kline'
+        """
+    )
+    create_table_query = str(rows[0][0]) if rows else ""
+    if " TTL " in create_table_query.upper():
+        client.execute("alter table mootdx_stock_kline remove ttl")
 
 
 def _with_ingest_seq(rows: list[tuple], ingest_seq: int) -> list[tuple]:
@@ -512,7 +527,6 @@ MOOTDX_TABLE_SQL = [
     engine = ReplacingMergeTree(ingested_at)
     partition by (trade_date, frequency)
     order by (frequency, symbol, datetime)
-    ttl trade_date + interval 1095 day delete
     """,
     """
     create table if not exists mootdx_symbol_data_status (

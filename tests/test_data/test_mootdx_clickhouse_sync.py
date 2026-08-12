@@ -93,6 +93,23 @@ def test_history_backfill_tables_are_isolated_and_keep_daily_history_without_ttl
     assert " ttl " not in history_ddl
 
 
+def test_ensure_mootdx_tables_removes_kline_ttl_for_permanent_daily_history() -> None:
+    from src.data.mootdx_sync.clickhouse import ensure_mootdx_tables
+
+    class _ClientWithLegacyTtl(FakeClickHouse):
+        def execute(self, sql: str, params=None):
+            super().execute(sql, params)
+            if "from system.tables" in sql.lower() and "mootdx_stock_kline" in sql:
+                return [("CREATE TABLE mootdx_stock_kline (...) TTL trade_date + interval 1095 day delete",)]
+            return []
+
+    client = _ClientWithLegacyTtl()
+
+    ensure_mootdx_tables(client)
+
+    assert any("alter table mootdx_stock_kline remove ttl" in sql.lower() for sql in client.sql)
+
+
 class IngestionSequenceClickHouse(FakeClickHouse):
     """In-memory sequence responses for the append-only ingestion run audit."""
 
