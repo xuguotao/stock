@@ -35,6 +35,7 @@
       <div class="toolbar filters">
         <el-select v-model="sourceFilter" clearable placeholder="数据源" style="width: 160px"><el-option v-for="source in sources" :key="source.key" :label="source.name" :value="source.key" /></el-select>
         <el-select v-model="dataTypeFilters" multiple collapse-tags clearable placeholder="数据类型" style="width: 250px"><el-option v-for="type in dataTypes" :key="type" :label="type" :value="type" /></el-select>
+        <el-select v-model="runnerFilter" clearable placeholder="Runner" style="width: 190px"><el-option v-for="runner in runners" :key="runner" :label="runner" :value="runner" /></el-select>
         <el-select v-model="statusFilter" clearable placeholder="状态" style="width: 130px"><el-option v-for="status in statuses" :key="status" :label="status" :value="status" /></el-select>
         <el-input v-model="keyword" clearable placeholder="搜索任务、影响范围或 Runner" style="width: 260px" />
       </div>
@@ -43,6 +44,7 @@
         <el-table-column label="数据源" min-width="120"><template #default="{ row }">{{ row.source.name }}</template></el-table-column>
         <el-table-column label="数据类型" min-width="180"><template #default="{ row }"><div class="tag-list"><el-tag v-for="type in row.data_types" :key="type" size="small" type="info">{{ type }}</el-tag></div></template></el-table-column>
         <el-table-column label="状态" width="110"><template #default="{ row }"><el-tag :type="statusTagType(row.status)" effect="plain">{{ row.status }}</el-tag></template></el-table-column>
+        <el-table-column label="同步周期" min-width="130"><template #default="{ row }">{{ schedulePeriod(row) }}</template></el-table-column>
         <el-table-column label="最近 / 下次运行" min-width="200" sortable :sort-method="sortByRunTime"><template #default="{ row }"><div>{{ row.last_finished_at ?? row.last_started_at ?? '-' }}</div><small>下次：{{ row.next_run_at ?? '-' }}</small></template></el-table-column>
         <el-table-column label="Runner" min-width="160"><template #default="{ row }"><div>{{ row.runner_id ?? '-' }}</div><small>心跳：{{ row.heartbeat_at ?? '-' }}</small></template></el-table-column>
         <el-table-column label="操作" width="110" fixed="right"><template #default="{ row }"><el-button size="small" @click.stop="openDetail(row)">详情</el-button></template></el-table-column>
@@ -78,6 +80,7 @@ const runsLoading = ref(false)
 const changingTask = ref<string | null>(null)
 const sourceFilter = ref('')
 const dataTypeFilters = ref<string[]>([])
+const runnerFilter = ref('')
 const statusFilter = ref('')
 const keyword = ref('')
 const scheduleValue = ref('')
@@ -92,11 +95,13 @@ const onlineRunnerCount = computed(() => knownRunnerIds.value.filter((runnerId) 
 const runnerStatusLabel = computed(() => `${onlineRunnerCount.value} / ${knownRunnerIds.value.length}`)
 const sources = computed(() => uniqueBy(tasks.value.map((task) => task.source), (source) => source.key))
 const dataTypes = computed(() => [...new Set(tasks.value.flatMap((task) => task.data_types))].sort())
+const runners = computed(() => [...new Set(tasks.value.map((task) => task.runner_id).filter((runner): runner is string => Boolean(runner)))].sort())
 const statuses = computed(() => [...new Set(tasks.value.map((task) => task.status))].sort())
 const filteredTasks = computed(() => tasks.value.filter((task) => {
   const haystack = [task.label, task.task_key, task.operation_kind, task.runner_id, task.impact_scope].filter(Boolean).join(' ').toLowerCase()
   return (!sourceFilter.value || task.source.key === sourceFilter.value)
     && (!dataTypeFilters.value.length || dataTypeFilters.value.every((type) => task.data_types.includes(type)))
+    && (!runnerFilter.value || task.runner_id === runnerFilter.value)
     && (!statusFilter.value || task.status === statusFilter.value)
     && (!keyword.value || haystack.includes(keyword.value.toLowerCase()))
 }))
@@ -111,6 +116,7 @@ function isRunnerOnline(heartbeatAt: string | null) { const timestamp = heartbea
 function sortByRunTime(left: DataOpsTaskStatus, right: DataOpsTaskStatus) { return runTimeValue(left) - runTimeValue(right) }
 function runTimeValue(task: DataOpsTaskStatus) { const value = task.last_finished_at ?? task.last_started_at ?? task.next_run_at; const timestamp = value ? Date.parse(value) : 0; return Number.isNaN(timestamp) ? 0 : timestamp }
 function scheduleConfig(task: DataOpsTaskStatus) { return task.schedule_kind === 'daily_time' ? { ...task.schedule_config, time: scheduleValue.value } : { ...task.schedule_config, interval_seconds: scheduleInterval.value } }
+function schedulePeriod(task: DataOpsTaskStatus) { if (task.schedule_kind === 'daily_time') return `每日 ${task.schedule_config.time ?? '-'}`; if (task.schedule_kind === 'manual') return '仅手动'; const seconds = Number(task.schedule_config.interval_seconds ?? 60); return task.schedule_kind === 'market_interval' ? `交易时段每 ${seconds} 秒` : `每 ${seconds} 秒` }
 function manualOverrideFor(task: DataOpsTaskStatus) { return task.task_key === 'mootdx_daily_kline_reconcile' ? { trade_date: new Date().toLocaleDateString('en-CA') } : {} }
 
 const activeRefreshTaskKeys = computed(() => [...new Set([

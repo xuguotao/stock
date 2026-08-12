@@ -31,6 +31,16 @@ def test_task_scheduling_summary_uses_only_currently_meaningful_metrics() -> Non
     assert "不是执行次数" in documentation
 
 
+def test_task_scheduling_filters_by_runner_and_shows_schedule_period() -> None:
+    source = Path("frontend/src/pages/TaskScheduling.vue").read_text(encoding="utf-8")
+
+    assert "runnerFilter" in source
+    assert 'placeholder="Runner"' in source
+    assert "task.runner_id === runnerFilter.value" in source
+    assert "function schedulePeriod" in source
+    assert "同步周期" in source
+
+
 def test_task_scheduling_page_exposes_operational_task_controls_in_drawer() -> None:
     source = Path("frontend/src/pages/TaskScheduling.vue").read_text(encoding="utf-8")
     client = Path("frontend/src/api/client.ts").read_text(encoding="utf-8")
