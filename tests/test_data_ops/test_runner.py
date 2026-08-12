@@ -108,17 +108,24 @@ def test_runner_records_failed_task() -> None:
     def fail(_params):
         raise RuntimeError("boom")
 
+    alerts: list[dict[str, object]] = []
     runner = DataOpsRunner(
         repository=repo,
         handlers={"quality_snapshot": fail},
         config=DataOpsRunnerConfig(runner_id="runner-a", once=True),
         clock=lambda: datetime(2026, 6, 12, 10, 0),
         is_trading_day=lambda value: True,
+        notifier=lambda **payload: alerts.append(payload),
     )
     result = runner.run_once()
 
     assert repo.finished == [("run-1", "failed", {}, "boom")]
     assert result["failed"] == 1
+    assert alerts == [{
+        "task_key": "quality_snapshot",
+        "reason": "boom",
+        "occurred_at": datetime(2026, 6, 12, 10, 0),
+    }]
 
 
 def test_runner_audits_daily_mootdx_schema_contract_before_calling_handler() -> None:
@@ -792,6 +799,35 @@ def test_maintenance_runner_includes_stock_readiness_tasks() -> None:
     assert result == {"executed": 3, "failed": 0, "skipped": 0}
 
 
+def test_maintenance_runner_executes_due_research_adjustment_refresh_with_terminal_audits() -> None:
+    repo = FakeRepository(
+        DataOpsTaskConfig(
+            task_key="research_adjustment_refresh",
+            enabled=True,
+            schedule_kind="daily_time",
+            schedule_config={"time": "17:25"},
+        )
+    )
+    runner = DataOpsRunner(
+        repository=repo,
+        handlers={"research_adjustment_refresh": lambda _params: {
+            "refresh_id": "refresh-1", "decision": "published", "published_run_id": "snapshot-1",
+        }},
+        config=DataOpsRunnerConfig(runner_id="runner-maintenance", once=True, task_group="maintenance"),
+        clock=lambda: datetime(2026, 8, 11, 17, 25),
+        is_trading_day=lambda _value: True,
+    )
+
+    result = runner.run_once()
+
+    assert result == {"executed": 1, "failed": 0, "skipped": 0}
+    assert repo.started == ["research_adjustment_refresh"]
+    assert repo.finished == [("run-1", "success", {
+        "refresh_id": "refresh-1", "decision": "published", "published_run_id": "snapshot-1",
+    }, "")]
+    assert [status for _, _, status, _ in repo.heartbeats] == ["running", "success"]
+
+
 def test_runner_marks_stale_task_heartbeat_as_interrupted_before_skipping() -> None:
     config = DataOpsTaskConfig(
         task_key="stock_readiness_snapshot",
@@ -813,12 +849,14 @@ def test_runner_marks_stale_task_heartbeat_as_interrupted_before_skipping() -> N
             runner_id="old-runner",
         )
     ]
+    alerts: list[dict[str, object]] = []
     runner = DataOpsRunner(
         repository=repo,
         handlers={"stock_readiness_snapshot": lambda params: {"rows": 1}},
         config=DataOpsRunnerConfig(runner_id="runner-maintenance", once=True, task_group="maintenance"),
         clock=lambda: datetime(2026, 7, 8, 15, 45),
         is_trading_day=lambda value: True,
+        notifier=lambda **payload: alerts.append(payload),
     )
 
     result = runner.run_once()
@@ -830,6 +868,11 @@ def test_runner_marks_stale_task_heartbeat_as_interrupted_before_skipping() -> N
         "stage": "interrupted",
         "message": "上次运行心跳超时，已标记为中断",
     }
+    assert alerts == [{
+        "task_key": "stock_readiness_snapshot",
+        "reason": "上次运行心跳超时，已标记为中断",
+        "occurred_at": datetime(2026, 7, 8, 15, 45),
+    }]
 
 
 def test_task_key_filter_still_applies_inside_task_group() -> None:

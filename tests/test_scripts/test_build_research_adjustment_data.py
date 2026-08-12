@@ -35,8 +35,8 @@ class _Store:
 class _MootdxClient:
     def execute(self, sql: str, _params: object | None = None):
         normalized = " ".join(sql.lower().split())
-        if "select ingest_seq, status from mootdx_ingestion_runs" in normalized:
-            return [(1, "succeeded")]
+        if "select max(ingest_seq) from mootdx_ingestion_runs" in normalized:
+            return [(1,)]
         if "select distinct symbol from mootdx_stock_kline as k" in normalized:
             return [("000001.SZ",)]
         if "from mootdx_stock_kline" in normalized:
@@ -62,8 +62,8 @@ class _IncrementalStore(_Store):
 class _IncrementalMootdxClient(_MootdxClient):
     def execute(self, sql: str, _params: object | None = None):
         normalized = " ".join(sql.lower().split())
-        if "select ingest_seq, status from mootdx_ingestion_runs" in normalized:
-            return [(seq, "succeeded") for seq in range(1, 22)]
+        if "select max(ingest_seq) from mootdx_ingestion_runs" in normalized:
+            return [(21,)]
         if "from research_daily_adjustment_factors final" in normalized:
             return [("600519.SH", date(2026, 7, 15), 1.0, 1.0, 0, 0, "approved")]
         if "from research_adjustment_events final" in normalized:
@@ -256,8 +256,10 @@ def test_incremental_uses_only_succeeded_sequences_between_published_and_settled
         def execute(self, sql: str, params: object | None = None):
             self.calls.append((sql, params))
             normalized = " ".join(sql.lower().split())
-            if "select ingest_seq, status from mootdx_ingestion_runs" in normalized:
-                return [(seq, "succeeded" if seq in {18, 21} else "failed") for seq in range(1, 22)]
+            if "select max(ingest_seq) from mootdx_ingestion_runs" in normalized:
+                assert "task_key in ('stock_kline_daily', 'xdxr')" in normalized
+                assert "status = 'succeeded'" in normalized
+                return [(21,)]
             if "select distinct symbol" in normalized and "mootdx_xdxr_event_versions" in normalized:
                 return [("000001.SZ",)]
             if "select distinct symbol" in normalized and "mootdx_stock_kline" in normalized:
@@ -286,6 +288,41 @@ def test_incremental_uses_only_succeeded_sequences_between_published_and_settled
     assert all("ingestion.status = 'succeeded'" in sql.lower() for sql, _ in changed)
     assert all(params == {"previous_input_ingest_seq": 17, "captured_input_ingest_seq": 21} for _, params in changed)
     assert store.calls[-1][1]["input_ingest_seq"] == 21
+
+
+def test_incremental_ignores_successful_gap_repair_when_capturing_research_input_watermark() -> None:
+    class _SequenceStore(_Store):
+        def current_run(self, _formula_version: str):
+            return {"run_id": "run-111", "formula_version": "v1", "input_ingest_seq": 111}
+
+    class _SequenceClient:
+        def execute(self, sql: str, params: object | None = None):
+            normalized = " ".join(sql.lower().split())
+            if "select max(ingest_seq) from mootdx_ingestion_runs" in normalized:
+                return [(119,)]
+            if "select distinct symbol" in normalized and "mootdx_xdxr_event_versions" in normalized:
+                assert params == {"previous_input_ingest_seq": 111, "captured_input_ingest_seq": 119}
+                return [("000001.SZ",)]
+            if "select distinct symbol" in normalized and "mootdx_stock_kline" in normalized:
+                assert params == {"previous_input_ingest_seq": 111, "captured_input_ingest_seq": 119}
+                return [("000001.SZ",)]
+            if "from mootdx_stock_kline" in normalized:
+                return [("000001.SZ", date(2026, 8, 11), 10., 10., 10., 10., 1, 10., datetime.now())]
+            if "from mootdx_xdxr_event_versions" in normalized:
+                return []
+            if "research_daily_adjustment_factors" in normalized:
+                return []
+            if "research_adjustment_events" in normalized or "research_adjustment_raw_bars" in normalized:
+                return []
+            raise AssertionError(sql)
+
+    store = _SequenceStore()
+    result = build_research_adjustment_data.build_research_adjustment_data(
+        store=store, client=_SequenceClient(), run_id_factory=lambda: "run-119"
+    )
+
+    assert result["run_id"] == "run-119"
+    assert store.calls[-1][1]["input_ingest_seq"] == 119
 
 
 def test_incremental_xdxr_change_without_existing_daily_factor_is_not_a_rebuild_target() -> None:

@@ -142,24 +142,17 @@ def _build_candidates_from_mootdx(
 
 
 def _capture_input_ingest_seq(client: Any) -> int:
-    """Return the highest contiguous terminal ingestion sequence.
+    """Return the newest successful daily-bar or XDXR input sequence.
 
-    A failed batch advances this boundary, but raw rows are always joined to
-    succeeded audit rows below so failed batches never become research input.
+    Research snapshots deliberately ignore other ingestion tasks, including
+    targeted gap repair, so their input watermark represents only the two
+    approved upstream feeds.
     """
     rows = client.execute(
-        "select ingest_seq, status from mootdx_ingestion_runs final order by ingest_seq"
+        """select max(ingest_seq) from mootdx_ingestion_runs final
+        where task_key in ('stock_kline_daily', 'xdxr') and status = 'succeeded'"""
     )
-    expected = 1
-    for row in rows:
-        try:
-            ingest_seq, status = int(row[0]), str(row[1])
-        except (IndexError, TypeError, ValueError):
-            return expected - 1
-        if ingest_seq != expected or status not in {"succeeded", "failed"}:
-            return expected - 1
-        expected += 1
-    return expected - 1
+    return int(rows[0][0] or 0) if rows else 0
 
 
 def _default_symbols(

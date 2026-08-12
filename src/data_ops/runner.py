@@ -22,6 +22,7 @@ from src.data_ops.models import (
     scheduled_config_without_manual_override,
 )
 from src.data_ops.repository import ClickHouseDataOpsRepository
+from src.data_ops.notifications import LarkCliNotifier
 from src.data_ops.scheduler import should_run_task
 from src.trading.scheduler import TradingScheduler
 
@@ -39,6 +40,7 @@ TASK_GROUPS: dict[str, set[str]] = {
         "mootdx_daily_gap_repair",
         "mootdx_daily_gap_verify",
         "mootdx_daily_gap_review",
+        "research_adjustment_refresh",
         *MOOTDX_TASK_KEYS,
         *BAOSTOCK_TASK_KEYS,
     },
@@ -77,6 +79,7 @@ class DataOpsRunner:
         monotonic: Callable[[], float] | None = None,
         is_trading_day: Callable[[Any], bool] | None = None,
         mootdx_reconcile_follow_up: Callable[[str, date], Any] | None = None,
+        notifier: Callable[..., None] | None = None,
     ) -> None:
         self.repository = repository
         self.handlers = handlers
@@ -85,6 +88,7 @@ class DataOpsRunner:
         self.monotonic = monotonic or perf_counter
         self.is_trading_day = is_trading_day or TradingScheduler().is_trading_day
         self.mootdx_reconcile_follow_up = mootdx_reconcile_follow_up
+        self.notifier = notifier
 
     def run_once(self) -> dict[str, int]:
         self.repository.ensure_tables()
@@ -185,6 +189,7 @@ class DataOpsRunner:
                     encode_progress_message(percent=100, stage="failed", message=str(exc)),
                     now=self.clock(),
                 )
+                self._notify_task_alert(task_config.task_key, str(exc), self.clock())
                 if manual_request is not None:
                     self.repository.complete_manual_request(
                         manual_request.request_id,
@@ -285,6 +290,7 @@ class DataOpsRunner:
         message = "上次运行心跳超时，已标记为中断"
         if hasattr(self.repository, "mark_task_interrupted"):
             self.repository.mark_task_interrupted(task_key, self.config.runner_id, message, now=now)
+            self._notify_task_alert(task_key, message, now)
             return
         self.repository.write_heartbeat(
             self.config.runner_id,
@@ -293,6 +299,15 @@ class DataOpsRunner:
             encode_progress_message(percent=100, stage="interrupted", message=message),
             now=now,
         )
+        self._notify_task_alert(task_key, message, now)
+
+    def _notify_task_alert(self, task_key: str, reason: str, occurred_at: datetime) -> None:
+        if not callable(self.notifier):
+            return
+        try:
+            self.notifier(task_key=task_key, reason=reason, occurred_at=occurred_at)
+        except Exception:  # noqa: BLE001 - notification failure must not stop the runner.
+            logging.exception("数据任务异常通知调用失败：任务=%s", task_key)
 
     def run_forever(self) -> None:
         while True:
@@ -341,6 +356,10 @@ def main(argv: list[str] | None = None) -> int:
         mootdx_reconcile_follow_up=lambda _request_id, trade_date: _queue_mootdx_residual_gap_verify(
             repository, trade_date
         ),
+        notifier=LarkCliNotifier(
+            chat_id=runtime.lark_chat_id,
+            command=runtime.lark_cli_command,
+        ).send_task_alert,
     )
     try:
         if args.once:
