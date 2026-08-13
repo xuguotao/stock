@@ -45,6 +45,17 @@ def test_refresh_publishes_when_only_xdxr_has_new_success(monkeypatch) -> None:
     assert len(client.inserts) == 1
 
 
+def test_refresh_publishes_when_history_baseline_has_new_success(monkeypatch) -> None:
+    client = _Client([(5, "mootdx_history_baseline", "succeeded", "baseline-run", 10, None, "")])
+    monkeypatch.setattr(refresh_module, "ResearchAdjustmentStore", _Store)
+
+    result = refresh_module.refresh_research_adjustments(
+        client=client, builder=lambda **_kwargs: {"run_id": "baseline-snapshot"},
+    )
+
+    assert result["decision"] == "published"
+
+
 def test_refresh_blocks_failed_upstream_run_even_when_it_wrote_no_rows(monkeypatch) -> None:
     client = _Client([
         (5, "stock_kline_daily", "failed", "daily-run", 0, "2026-07-29 10:00:00", "治理收口：运行超过10天未终态，且无写入行及活动执行证据"),

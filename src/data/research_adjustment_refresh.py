@@ -19,7 +19,7 @@ def refresh_research_adjustments(*, client: Any, builder: Callable[..., dict[str
     refresh_id = str(uuid.uuid4())
     rows = client.execute(
         """select ingest_seq, task_key, status, run_id, row_count, finished_at, error from mootdx_ingestion_runs final
-        where ingest_seq > %(previous)s and task_key in ('stock_kline_daily', 'xdxr') order by ingest_seq""",
+        where ingest_seq > %(previous)s and task_key in ('stock_kline_daily', 'xdxr', 'mootdx_history_baseline') order by ingest_seq""",
         {"previous": previous},
     )
     statuses = {str(row[1]): str(row[2]) for row in rows}

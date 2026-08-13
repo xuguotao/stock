@@ -257,7 +257,7 @@ def test_incremental_uses_only_succeeded_sequences_between_published_and_settled
             self.calls.append((sql, params))
             normalized = " ".join(sql.lower().split())
             if "select max(ingest_seq) from mootdx_ingestion_runs" in normalized:
-                assert "task_key in ('stock_kline_daily', 'xdxr')" in normalized
+                assert "task_key in ('stock_kline_daily', 'xdxr', 'mootdx_history_baseline')" in normalized
                 assert "status = 'succeeded'" in normalized
                 return [(21,)]
             if "select distinct symbol" in normalized and "mootdx_xdxr_event_versions" in normalized:
@@ -323,6 +323,20 @@ def test_incremental_ignores_successful_gap_repair_when_capturing_research_input
 
     assert result["run_id"] == "run-119"
     assert store.calls[-1][1]["input_ingest_seq"] == 119
+
+
+def test_incremental_accepts_successful_history_baseline_as_research_input_watermark() -> None:
+    class _Client:
+        def execute(self, sql: str, _params: object | None = None):
+            normalized = " ".join(sql.lower().split())
+            if "select max(ingest_seq) from mootdx_ingestion_runs" in normalized:
+                assert "mootdx_history_baseline" in normalized
+                return [(122,)]
+            return []
+
+    from src.data.research_adjustment_build import _capture_input_ingest_seq
+
+    assert _capture_input_ingest_seq(_Client()) == 122
 
 
 def test_incremental_xdxr_change_without_existing_daily_factor_is_not_a_rebuild_target() -> None:
