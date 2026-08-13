@@ -61,6 +61,15 @@ def get_data_ops_tasks(request: Request) -> dict:
     return {"items": [data_ops_status_item(status) for status in repository.list_task_statuses()]}
 
 
+@router.get("/api/data/ops-tasks/{task_key}")
+def get_data_ops_task_status(task_key: str, request: Request) -> dict:
+    repository = request.app.state.data_ops_repository
+    statuses = {status.task_key: status for status in repository.list_task_statuses()}
+    if task_key not in statuses:
+        raise HTTPException(status_code=404, detail="Data ops task not found")
+    return {"item": data_ops_status_item(statuses[task_key])}
+
+
 @router.get("/api/data/ops-tasks/{task_key}/runs")
 def get_data_ops_task_runs(task_key: str, request: Request, limit: int = Query(default=20, ge=1, le=100)) -> dict:
     repository = request.app.state.data_ops_repository

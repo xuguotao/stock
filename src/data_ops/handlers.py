@@ -40,6 +40,7 @@ def build_default_handlers(
     mootdx_daily_gap_repair_runner: Callable[..., dict[str, Any]] | None = None,
     mootdx_daily_gap_review_writer: Callable[..., dict[str, Any]] | None = None,
     mootdx_daily_server_health_runner: Callable[[], tuple[int, dict[str, Any]]] | None = None,
+    mootdx_reconcile_symbols_resolver: Callable[[date], list[str]] | None = None,
     baostock_metadata_runner: Callable[..., dict[str, Any]] | None = None,
     baostock_daily_catalog_runner: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, TaskHandler]:
@@ -116,6 +117,8 @@ def build_default_handlers(
         )
     if mootdx_daily_server_health_runner is None:
         mootdx_daily_server_health_runner = refresh_daily_servers
+    if mootdx_reconcile_symbols_resolver is None:
+        mootdx_reconcile_symbols_resolver = _daily_quality_gap_symbols
     if baostock_metadata_runner is None:
         from src.data.baostock.ingestion import run_baostock_metadata
         baostock_metadata_runner = run_baostock_metadata
@@ -163,6 +166,7 @@ def build_default_handlers(
                 mootdx_sync_runner,
                 task=definition.sync_task,
                 daily_reconcile=definition.daily_reconcile,
+                reconcile_symbols_resolver=mootdx_reconcile_symbols_resolver,
             )
             for task_key, definition in MOOTDX_TASK_BY_KEY.items()
             if task_key != "stock_universe_profile_refresh" and definition.sync_task
@@ -325,6 +329,7 @@ def run_mootdx_sync(
     *,
     task: str,
     daily_reconcile: bool = False,
+    reconcile_symbols_resolver: Callable[[date], list[str]] | None = None,
 ) -> dict[str, Any]:
     progress = params.get("progress")
     trade_date = _trade_date(params)
@@ -332,9 +337,11 @@ def run_mootdx_sync(
     if task == "stock_kline_daily" and params.get("manual_trigger") and not TradingScheduler().is_trading_day(trade_date):
         trade_date = _latest_trade_calendar_date() or _latest_daily_trade_date() or trade_date
         manual_reconcile = True
+    reconcile_symbols = reconcile_symbols_resolver(trade_date) if daily_reconcile and reconcile_symbols_resolver else None
     result = runner(
         tasks=[task],
         source=_mootdx_source_from_params(params),
+        symbols=reconcile_symbols,
         trade_date=trade_date,
         limit=int(params.get("limit") or 0),
         include_beijing=bool(params.get("include_beijing") or False),
@@ -349,6 +356,23 @@ def run_mootdx_sync(
         reasons = ", ".join(str(reason) for reason in audit.get("reasons") or [])
         raise RuntimeError(f"mootdx {task} audit failed: {reasons or 'unknown'}")
     return result
+
+
+def _daily_quality_gap_symbols(trade_date: date) -> list[str]:
+    """Return only unresolved business gaps for one trading date."""
+    from src.web.backend.mootdx_quality import MootdxQualityService
+
+    quality = MootdxQualityService().daily_quality(
+        start_date=trade_date,
+        end_date=trade_date,
+        missing_limit=10_000,
+    )
+    return sorted({
+        str(item["symbol"])
+        for item in quality["missing_details"]
+        if trade_date.isoformat() in item["missing_dates"]
+        and item["classification"] in {"repair_candidate", "needs_review"}
+    })
 
 
 def _mootdx_source_from_params(params: dict[str, Any]) -> MootdxSource:

@@ -20,6 +20,8 @@ class DataOpsRuntimeConfig:
     clickhouse_database: str
     log_dir: str = "logs"
     runner_id: str = ""
+    lark_chat_id: str = ""
+    lark_cli_command: str = "lark-cli"
 
 
 def load_data_ops_config(
@@ -36,6 +38,8 @@ def load_data_ops_config(
         "clickhouse_database": _env_or_default(env, "DATA_OPS_CLICKHOUSE_DATABASE", settings.database),
         "log_dir": _env_or_default(env, "DATA_OPS_LOG_DIR", "logs"),
         "runner_id": _env_or_default(env, "DATA_OPS_RUNNER_ID", f"data-ops-{socket.gethostname()}"),
+        "lark_chat_id": _env_or_default(env, "DATA_OPS_LARK_CHAT_ID", ""),
+        "lark_cli_command": _env_or_default(env, "DATA_OPS_LARK_CLI_COMMAND", "lark-cli"),
     }
     if config_path is not None:
         loaded = json.loads(Path(config_path).read_text(encoding="utf-8"))

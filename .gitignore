@@ -80,4 +80,7 @@ logs/
 
 # Local brainstorming and editor runtime state
 .superpowers/brainstorm/
+.superpowers/sdd/
+docs/superpowers/specs/
+.claude/settings.local.json
 .mimocode/.cron-lock

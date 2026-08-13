@@ -9,11 +9,10 @@
     </div>
 
     <div class="summary-grid">
-      <div class="summary-card danger"><span>失败 / 超时告警</span><strong>{{ alerts.length }}</strong></div>
-      <div class="summary-card primary"><span>运行中</span><strong>{{ runningTasks.length }}</strong></div>
-      <div class="summary-card"><span>在线 Runner</span><strong>{{ runnerStatusLabel }}</strong></div>
-      <div class="summary-card"><span>今日成功/失败</span><strong>{{ todaySuccessCount }} / {{ todayFailedCount }}</strong></div>
-      <div class="summary-card"><span>下一次关键执行</span><strong class="summary-time">{{ nextRunLabel }}</strong></div>
+      <div class="summary-card danger"><span>待处置告警</span><strong>{{ alerts.length }}</strong></div>
+      <div class="summary-card primary"><span>运行中 / 排队中</span><strong>{{ runningTasks.length }} / {{ queuedTasks.length }}</strong></div>
+      <div class="summary-card"><span>活跃 Runner</span><strong>{{ runnerStatusLabel }}</strong></div>
+      <div class="summary-card"><span>今日任务健康</span><strong>{{ todaySuccessCount }} / {{ todayFailedCount }}</strong></div>
     </div>
 
     <div class="panel">
@@ -36,6 +35,7 @@
       <div class="toolbar filters">
         <el-select v-model="sourceFilter" clearable placeholder="数据源" style="width: 160px"><el-option v-for="source in sources" :key="source.key" :label="source.name" :value="source.key" /></el-select>
         <el-select v-model="dataTypeFilters" multiple collapse-tags clearable placeholder="数据类型" style="width: 250px"><el-option v-for="type in dataTypes" :key="type" :label="type" :value="type" /></el-select>
+        <el-select v-model="runnerFilter" clearable placeholder="Runner" style="width: 190px"><el-option v-for="runner in runners" :key="runner" :label="runner" :value="runner" /></el-select>
         <el-select v-model="statusFilter" clearable placeholder="状态" style="width: 130px"><el-option v-for="status in statuses" :key="status" :label="status" :value="status" /></el-select>
         <el-input v-model="keyword" clearable placeholder="搜索任务、影响范围或 Runner" style="width: 260px" />
       </div>
@@ -44,6 +44,7 @@
         <el-table-column label="数据源" min-width="120"><template #default="{ row }">{{ row.source.name }}</template></el-table-column>
         <el-table-column label="数据类型" min-width="180"><template #default="{ row }"><div class="tag-list"><el-tag v-for="type in row.data_types" :key="type" size="small" type="info">{{ type }}</el-tag></div></template></el-table-column>
         <el-table-column label="状态" width="110"><template #default="{ row }"><el-tag :type="statusTagType(row.status)" effect="plain">{{ row.status }}</el-tag></template></el-table-column>
+        <el-table-column label="同步周期" min-width="130"><template #default="{ row }">{{ schedulePeriod(row) }}</template></el-table-column>
         <el-table-column label="最近 / 下次运行" min-width="200" sortable :sort-method="sortByRunTime"><template #default="{ row }"><div>{{ row.last_finished_at ?? row.last_started_at ?? '-' }}</div><small>下次：{{ row.next_run_at ?? '-' }}</small></template></el-table-column>
         <el-table-column label="Runner" min-width="160"><template #default="{ row }"><div>{{ row.runner_id ?? '-' }}</div><small>心跳：{{ row.heartbeat_at ?? '-' }}</small></template></el-table-column>
         <el-table-column label="操作" width="110" fixed="right"><template #default="{ row }"><el-button size="small" @click.stop="openDetail(row)">详情</el-button></template></el-table-column>
@@ -79,6 +80,7 @@ const runsLoading = ref(false)
 const changingTask = ref<string | null>(null)
 const sourceFilter = ref('')
 const dataTypeFilters = ref<string[]>([])
+const runnerFilter = ref('')
 const statusFilter = ref('')
 const keyword = ref('')
 const scheduleValue = ref('')
@@ -87,22 +89,24 @@ let taskRefreshTimer: number | null = null
 
 const alerts = computed(() => tasks.value.filter((task) => ['failed', 'stale'].includes(task.status)))
 const runningTasks = computed(() => tasks.value.filter((task) => task.status === 'running'))
+const queuedTasks = computed(() => tasks.value.filter((task) => task.status === 'queued'))
 const knownRunnerIds = computed(() => [...new Set(tasks.value.map((task) => task.runner_id).filter((runnerId): runnerId is string => Boolean(runnerId)))])
 const onlineRunnerCount = computed(() => knownRunnerIds.value.filter((runnerId) => tasks.value.some((task) => task.runner_id === runnerId && isRunnerOnline(task.heartbeat_at))).length)
 const runnerStatusLabel = computed(() => `${onlineRunnerCount.value} / ${knownRunnerIds.value.length}`)
 const sources = computed(() => uniqueBy(tasks.value.map((task) => task.source), (source) => source.key))
 const dataTypes = computed(() => [...new Set(tasks.value.flatMap((task) => task.data_types))].sort())
+const runners = computed(() => [...new Set(tasks.value.map((task) => task.runner_id).filter((runner): runner is string => Boolean(runner)))].sort())
 const statuses = computed(() => [...new Set(tasks.value.map((task) => task.status))].sort())
 const filteredTasks = computed(() => tasks.value.filter((task) => {
   const haystack = [task.label, task.task_key, task.operation_kind, task.runner_id, task.impact_scope].filter(Boolean).join(' ').toLowerCase()
   return (!sourceFilter.value || task.source.key === sourceFilter.value)
     && (!dataTypeFilters.value.length || dataTypeFilters.value.every((type) => task.data_types.includes(type)))
+    && (!runnerFilter.value || task.runner_id === runnerFilter.value)
     && (!statusFilter.value || task.status === statusFilter.value)
     && (!keyword.value || haystack.includes(keyword.value.toLowerCase()))
 }))
 const todaySuccessCount = computed(() => countToday('success'))
 const todayFailedCount = computed(() => countToday('failed'))
-const nextRunLabel = computed(() => [...tasks.value].filter((task) => task.next_run_at).sort((a, b) => String(a.next_run_at).localeCompare(String(b.next_run_at)))[0]?.next_run_at ?? '-')
 
 function uniqueBy<T>(items: T[], key: (item: T) => string): T[] { return [...new Map(items.map((item) => [key(item), item])).values()] }
 function countToday(status: string) { const today = new Date().toLocaleDateString('en-CA'); return tasks.value.filter((task) => task.status === status && (task.last_finished_at ?? '').startsWith(today)).length }
@@ -112,20 +116,41 @@ function isRunnerOnline(heartbeatAt: string | null) { const timestamp = heartbea
 function sortByRunTime(left: DataOpsTaskStatus, right: DataOpsTaskStatus) { return runTimeValue(left) - runTimeValue(right) }
 function runTimeValue(task: DataOpsTaskStatus) { const value = task.last_finished_at ?? task.last_started_at ?? task.next_run_at; const timestamp = value ? Date.parse(value) : 0; return Number.isNaN(timestamp) ? 0 : timestamp }
 function scheduleConfig(task: DataOpsTaskStatus) { return task.schedule_kind === 'daily_time' ? { ...task.schedule_config, time: scheduleValue.value } : { ...task.schedule_config, interval_seconds: scheduleInterval.value } }
+function schedulePeriod(task: DataOpsTaskStatus) { if (task.schedule_kind === 'daily_time') return `每日 ${task.schedule_config.time ?? '-'}`; if (task.schedule_kind === 'manual') return '仅手动'; const seconds = Number(task.schedule_config.interval_seconds ?? 60); return task.schedule_kind === 'market_interval' ? `交易时段每 ${seconds} 秒` : `每 ${seconds} 秒` }
+function manualOverrideFor(task: DataOpsTaskStatus) { return task.task_key === 'mootdx_daily_kline_reconcile' ? { trade_date: new Date().toLocaleDateString('en-CA') } : {} }
 
-async function loadTasks() { if (loading.value) return; loading.value = true; try { const response = await api.getDataOpsTasks(); const selectedTaskKey = selectedTask.value?.task_key; tasks.value = response.items; if (selectedTaskKey) selectedTask.value = response.items.find((task) => task.task_key === selectedTaskKey) ?? selectedTask.value } catch (error) { ElMessage.error(error instanceof Error ? error.message : '加载任务调度失败') } finally { loading.value = false } }
+const activeRefreshTaskKeys = computed(() => [...new Set([
+  ...tasks.value.filter((task) => ['running', 'queued'].includes(task.status)).map((task) => task.task_key),
+  ...(drawerOpen.value && selectedTask.value ? [selectedTask.value.task_key] : []),
+])])
+
+function mergeTask(incoming: DataOpsTaskStatus) {
+  const current = tasks.value.find((task) => task.task_key === incoming.task_key)
+  if (current) {
+    Object.assign(current, incoming)
+    if (selectedTask.value?.task_key === incoming.task_key) selectedTask.value = current
+    return
+  }
+  tasks.value.push(incoming)
+  if (selectedTask.value?.task_key === incoming.task_key) selectedTask.value = incoming
+}
+
+function mergeTasks(incoming: DataOpsTaskStatus[]) { incoming.forEach(mergeTask) }
+
+async function loadTasks() { if (loading.value) return; loading.value = true; try { const response = await api.getDataOpsTasks(); mergeTasks(response.items) } catch (error) { ElMessage.error(error instanceof Error ? error.message : '加载任务调度失败') } finally { loading.value = false } }
+async function refreshActiveTasks() { await Promise.all(activeRefreshTaskKeys.value.map(async (taskKey) => { try { mergeTask((await api.getDataOpsTask(taskKey)).item) } catch { /* Background polling must not interrupt the operator. */ } })) }
 async function openDetail(task: DataOpsTaskStatus) { const taskKey = task.task_key; selectedTask.value = task; scheduleValue.value = typeof task.schedule_config.time === 'string' ? task.schedule_config.time : '15:10'; scheduleInterval.value = Number(task.schedule_config.interval_seconds ?? 60); drawerOpen.value = true; runs.value = []; runsLoading.value = true; try { const response = await api.getDataOpsTaskRuns(taskKey); if (selectedTask.value?.task_key === taskKey) runs.value = response.items } catch (error) { if (selectedTask.value?.task_key === taskKey) { runs.value = []; ElMessage.error(error instanceof Error ? error.message : '加载运行记录失败') } } finally { if (selectedTask.value?.task_key === taskKey) runsLoading.value = false } }
-async function refreshSelectedTask(response: { item: DataOpsTaskStatus }) { tasks.value = tasks.value.map((task) => task.task_key === response.item.task_key ? response.item : task); selectedTask.value = response.item }
+async function refreshSelectedTask(response: { item: DataOpsTaskStatus }) { mergeTask(response.item) }
 async function saveEnabled(enabled: boolean) { if (!selectedTask.value) return; changingTask.value = selectedTask.value.task_key; try { await refreshSelectedTask(await api.updateDataOpsTaskConfig(selectedTask.value.task_key, { enabled, schedule_kind: selectedTask.value.schedule_kind, schedule_config: selectedTask.value.schedule_config, max_runtime_seconds: selectedTask.value.max_runtime_seconds, stale_after_seconds: selectedTask.value.stale_after_seconds })); ElMessage.success(enabled ? '任务已启用' : '任务已停用') } catch (error) { ElMessage.error(error instanceof Error ? error.message : '更新任务失败') } finally { changingTask.value = null } }
 async function saveSchedule() { if (!selectedTask.value) return; changingTask.value = selectedTask.value.task_key; try { await refreshSelectedTask(await api.updateDataOpsTaskConfig(selectedTask.value.task_key, { enabled: selectedTask.value.enabled, schedule_kind: selectedTask.value.schedule_kind, schedule_config: scheduleConfig(selectedTask.value), max_runtime_seconds: selectedTask.value.max_runtime_seconds, stale_after_seconds: selectedTask.value.stale_after_seconds })); ElMessage.success('调度配置已保存') } catch (error) { ElMessage.error(error instanceof Error ? error.message : '保存调度配置失败') } finally { changingTask.value = null } }
-async function confirmRunOnce(task: DataOpsTaskStatus) { try { await ElMessageBox.confirm(`将为“${task.label}”创建一次持久化运行请求，Web 不直接执行任务。`, '确认手动运行', { type: 'warning', confirmButtonText: '提交请求', cancelButtonText: '取消' }) } catch { return }; changingTask.value = task.task_key; try { await api.runDataOpsTaskOnce(task.task_key); ElMessage.success('已提交 Runner 手动运行请求'); await loadTasks(); if (selectedTask.value?.task_key === task.task_key) await openDetail(tasks.value.find((item) => item.task_key === task.task_key) ?? task) } catch (error) { ElMessage.error(error instanceof Error ? error.message : '提交任务失败') } finally { changingTask.value = null } }
+async function confirmRunOnce(task: DataOpsTaskStatus) { try { await ElMessageBox.confirm(`将为“${task.label}”创建一次持久化运行请求，Web 不直接执行任务。`, '确认手动运行', { type: 'warning', confirmButtonText: '提交请求', cancelButtonText: '取消' }) } catch { return }; changingTask.value = task.task_key; try { await api.runDataOpsTaskOnce(task.task_key, manualOverrideFor(task)); ElMessage.success('已提交 Runner 手动运行请求'); await loadTasks(); if (selectedTask.value?.task_key === task.task_key) await openDetail(tasks.value.find((item) => item.task_key === task.task_key) ?? task) } catch (error) { ElMessage.error(error instanceof Error ? error.message : '提交任务失败') } finally { changingTask.value = null } }
 
-onMounted(() => { void loadTasks(); taskRefreshTimer = window.setInterval(loadTasks, 5000) })
+onMounted(() => { void loadTasks(); taskRefreshTimer = window.setInterval(refreshActiveTasks, 5000) })
 onBeforeUnmount(() => { if (taskRefreshTimer !== null) window.clearInterval(taskRefreshTimer) })
 </script>
 
 <style scoped>
-.summary-grid { display: grid; gap: 12px; grid-template-columns: repeat(5, minmax(0, 1fr)); margin-bottom: 16px; }
+.summary-grid { display: grid; gap: 12px; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 16px; }
 .summary-card { background: var(--el-bg-color); border: 1px solid var(--el-border-color); border-radius: 8px; display: grid; gap: 8px; padding: 16px; }
 .summary-card span, small { color: var(--el-text-color-secondary); font-size: 12px; }.summary-card strong { color: var(--el-text-color-primary); font-size: 24px; }.summary-card.danger strong { color: var(--el-color-danger); }.summary-card.primary strong { color: var(--el-color-primary); }.summary-card .summary-time { font-size: 16px; }
 .filters { flex-wrap: wrap; margin-bottom: 14px; }.tag-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }.block { display: block; margin-top: 4px; }.mono-text { font-family: var(--el-font-family-mono); }.drawer-section { margin-top: 22px; }.drawer-section h3 { font-size: 15px; margin: 0 0 12px; }.config-row { align-items: center; display: flex; justify-content: space-between; margin: 12px 0; }

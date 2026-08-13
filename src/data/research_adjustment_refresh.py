@@ -9,6 +9,7 @@ from typing import Any, Callable
 from src.data.research_adjustment_build import build_research_adjustment_data
 from src.data.research_adjustment_store import ResearchAdjustmentStore
 
+
 def refresh_research_adjustments(*, client: Any, builder: Callable[..., dict[str, Any]] = build_research_adjustment_data) -> dict[str, Any]:
     store = ResearchAdjustmentStore(client=client)
     store.ensure_tables()
@@ -17,12 +18,12 @@ def refresh_research_adjustments(*, client: Any, builder: Callable[..., dict[str
     previous = int((current or {}).get("input_ingest_seq") or 0)
     refresh_id = str(uuid.uuid4())
     rows = client.execute(
-        """select ingest_seq, task_key, status, run_id from mootdx_ingestion_runs final
+        """select ingest_seq, task_key, status, run_id, row_count, finished_at, error from mootdx_ingestion_runs final
         where ingest_seq > %(previous)s and task_key in ('stock_kline_daily', 'xdxr') order by ingest_seq""",
         {"previous": previous},
     )
-    statuses = {str(task): str(status) for _, task, status, _ in rows}
-    failed = sorted({str(task) for _, task, status, _ in rows if status != "succeeded"})
+    statuses = {str(row[1]): str(row[2]) for row in rows}
+    failed = sorted({str(row[1]) for row in rows if str(row[2]) != "succeeded"})
     if failed:
         reason = "upstream_not_succeeded:" + ",".join(failed)
         return _audit(client, refresh_id, current, previous, "blocked", reason, statuses)
@@ -34,8 +35,6 @@ def refresh_research_adjustments(*, client: Any, builder: Callable[..., dict[str
         return _audit(client, refresh_id, current, previous, "failed", str(exc), statuses)
     decision = "published" if result.get("run_id") else "noop"
     return _audit(client, refresh_id, current, previous, decision, "", statuses, result)
-
-
 def _ensure_audit_table(client: Any) -> None:
     client.execute("""create table if not exists research_adjustment_refresh_audits (
       refresh_id String, attempted_at DateTime, previous_run_id Nullable(String), previous_input_ingest_seq UInt64,

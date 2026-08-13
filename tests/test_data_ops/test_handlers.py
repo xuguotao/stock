@@ -297,6 +297,18 @@ def test_mootdx_reconcile_handler_preserves_the_requested_trade_date() -> None:
     assert calls[0]["limit"] == 0
 
 
+def test_mootdx_reconcile_handler_uses_quality_gap_symbols() -> None:
+    calls = []
+    handler = build_default_handlers(
+        mootdx_sync_runner=lambda **kwargs: calls.append(kwargs) or {"tasks": kwargs["tasks"]},
+        mootdx_reconcile_symbols_resolver=lambda trade_date: ["301717.SZ"] if trade_date == date(2026, 8, 10) else [],
+    )["mootdx_daily_kline_reconcile"]
+
+    handler({"trade_date": "2026-08-10"})
+
+    assert calls[0]["symbols"] == ["301717.SZ"]
+
+
 def test_mootdx_handler_raises_when_inner_sync_returns_failed() -> None:
     handler = build_default_handlers(
         mootdx_sync_runner=lambda **_: {

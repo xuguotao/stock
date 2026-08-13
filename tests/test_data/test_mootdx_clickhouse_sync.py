@@ -1872,6 +1872,32 @@ def test_daily_reconciliation_treats_known_no_data_symbols_as_resolved() -> None
     assert daily["audit"] == {"status": "healthy", "reasons": []}
 
 
+def test_daily_reconciliation_empty_business_gap_does_not_fail_audit() -> None:
+    from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
+
+    class KlineClient(FakeClickHouse):
+        def execute(self, sql: str, params=None):
+            self.sql.append(sql)
+            return []
+
+    class EmptySource(FakeSource):
+        def fetch_bars(self, symbol, start, end, frequency="daily", offset=None):
+            return pd.DataFrame()
+
+    result = sync_mootdx_offline_data(
+        client=KlineClient(),
+        source=EmptySource(),
+        symbols=["301717.SZ"],
+        trade_date=date(2026, 8, 10),
+        tasks=["stock_kline_daily"],
+        daily_reconcile=True,
+        ensure_tables=False,
+    )
+
+    assert result["diagnostics"]["stock_kline_daily"]["coverage_rate"] == 0.0
+    assert result["diagnostics"]["stock_kline_daily"]["audit"] == {"status": "healthy", "reasons": []}
+
+
 def test_stock_kline_daily_backfill_fetches_once_and_filters_date_range() -> None:
     from src.data.mootdx_clickhouse_sync import sync_mootdx_offline_data
 

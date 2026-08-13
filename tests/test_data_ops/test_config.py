@@ -22,6 +22,8 @@ def test_environment_overrides_clickhouse_and_logging() -> None:
             "DATA_OPS_CLICKHOUSE_DATABASE": "stock_prod",
             "DATA_OPS_LOG_DIR": "/var/log/stock-runner",
             "DATA_OPS_RUNNER_ID": "runner-a",
+            "DATA_OPS_LARK_CHAT_ID": "oc_test",
+            "DATA_OPS_LARK_CLI_COMMAND": "/opt/homebrew/bin/lark-cli",
         }
     )
 
@@ -31,6 +33,8 @@ def test_environment_overrides_clickhouse_and_logging() -> None:
     assert config.clickhouse_database == "stock_prod"
     assert config.log_dir == "/var/log/stock-runner"
     assert config.runner_id == "runner-a"
+    assert config.lark_chat_id == "oc_test"
+    assert config.lark_cli_command == "/opt/homebrew/bin/lark-cli"
 
 
 def test_empty_environment_values_fall_back_to_settings() -> None:
