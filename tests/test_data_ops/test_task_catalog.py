@@ -47,3 +47,5 @@ def test_mootdx_task_catalog_uses_precise_data_types_and_operation_kinds() -> No
     assert task_catalog_item("mootdx_daily_gap_repair")["operation_kind"] == "修复"
     assert task_catalog_item("mootdx_daily_gap_verify")["operation_kind"] == "校验"
     assert task_catalog_item("mootdx_daily_gap_review")["operation_kind"] == "手工任务"
+    assert task_catalog_item("mootdx_daily_history_quality_census")["operation_kind"] == "手工任务"
+    assert task_catalog_item("mootdx_daily_history_quality_census")["primary_data_type"] == "质量审计"
