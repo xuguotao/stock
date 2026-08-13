@@ -58,6 +58,8 @@ def test_refresh_profiles_writes_complete_snapshot_and_audit() -> None:
                 return []
             if "from system.tables" in normalized and "mootdx_ingestion_runs" in normalized:
                 return [("CREATE TABLE mootdx_ingestion_runs ENGINE = ReplacingMergeTree(version)",)]
+            if "from system.tables" in normalized and "mootdx_stock_kline" in normalized:
+                return [("CREATE TABLE mootdx_stock_kline ENGINE = ReplacingMergeTree(ingest_seq)",)]
             if "from system.columns" in normalized and "mootdx_xdxr_symbol_runs" in normalized:
                 return []
             if "from trade_calendar" in normalized:
